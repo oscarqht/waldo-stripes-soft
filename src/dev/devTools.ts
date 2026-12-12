@@ -42,6 +42,18 @@ export function installDevTools(engine: Engine, town: Town, game: Game): void {
     puzzle: () => game.puzzleDebug(),
     visibility: () => game.heroVisibility(),
     heroScreen: () => game.heroScreen(),
+    /** the five things to find: where they are, whether found, whether on screen now */
+    items: () => game.itemsDebug(),
+    /** a canvas point (CSS px) that clicks the item in `slot` right now, or null when it is not visible */
+    itemHitPoint: (slot: number) => game.itemHitPoint(slot),
+    /** pan so the item in `slot` is in the middle of the screen */
+    focusItem(slot: number): void {
+      const p = game.itemsDebug()[slot];
+      if (!p) return;
+      engine.rig.setView({ x: p.x, z: p.z }, true);
+      game.recompose();
+      town.cullNow(engine);
+    },
     /**
      * Screen-space occupancy aid: people standing in each cell of an 8 x 5 grid over the canvas
      * (static people only). Low cells are where density should be raised.

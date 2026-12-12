@@ -9,11 +9,13 @@ const INITIAL: GameState = {
   status: 'loading', seed: 'soft-harbour-01', paused: false, reducedMotion: false, quality: 'auto',
   hintLevel: 0, hintText: null, elapsedMs: 0, wrongClicks: 0, hintsUsed: 0,
   secondary: [
-    { id: 'juggler', label: 'the juggler', found: false },
-    { id: 'kite', label: 'a red kite', found: false },
-    { id: 'cat', label: 'a sleepy cat', found: false },
+    { id: 'find.teddy', label: 'teddy bear', found: false },
+    { id: 'find.kite', label: 'kite', found: false },
+    { id: 'find.boot', label: 'lost boot', found: false },
+    { id: 'find.duck', label: 'rubber duck', found: false },
+    { id: 'find.gift', label: 'gift box', found: false },
   ],
-  lastClick: null, marker: null, progress: 0,
+  itemMarks: [], lastClick: null, marker: null, progress: 0,
 };
 
 export interface MockApi extends GameApi {
@@ -69,6 +71,7 @@ export function createMockApi(): MockApi {
     restart: () => emit(fresh(state.seed)),
     newPuzzle: (seed) => emit(fresh(seed ?? `seed-${Math.floor(createRng(Date.now()).next() * 1e6)}`)),
     renderPortrait: () => undefined,
+    renderItemThumbnail: () => undefined,
     simulateClick(x, y) {
       if (state.status !== 'playing') return;
       const kinds: ClickFeedback['kind'][] = ['miss', 'decoy', 'secondary', 'hit'];

@@ -1,33 +1,47 @@
 /**
  * Game logic for the full-screen puzzle: the player pans a fixed-scale view across the generated
- * town. A puzzle is a random valid hero position (verified against the actual render) that is NOT
- * on the opening screen, plus a densely populated opening view elsewhere. There are no hints and
- * no reference picture. GPU picking decides clicks. The town is reused between puzzles.
+ * town looking for five small things listed at the bottom of the screen. A puzzle is five catalogue
+ * items, each placed at a spot whose visibility is verified against the actual render, in five
+ * different districts and none of them on the opening screen, plus a densely populated opening
+ * view. There are no hints. GPU picking decides clicks. The town is reused between puzzles.
  */
 import * as THREE from 'three';
-import { createRng, hashString } from '../core/rng';
+import { type Rng, createRng, hashString } from '../core/rng';
 import { Cat, Pattern } from '../crowd/skeleton';
 import type { PersonRecord } from '../crowd/stores';
+import { FIND_ITEMS } from '../props/finds/index';
 import type { Engine, QualityName } from '../render/engine';
-import { WORLD, districtById, isLand, pointInPolygon } from '../world/layout';
-import type { HeroCandidate, Town } from '../world/town';
-import type { ClickFeedback, GameApi, GameState, QualitySetting, SecondaryTarget } from './api';
+import { ITEM_SLOTS, type ItemPlacement, itemPickId, itemSlotOfId } from '../world/findItems';
+import { blockContains } from '../world/kit';
+import { type DistrictId, WORLD, isLand, pointInPolygon } from '../world/layout';
+import type { Town } from '../world/town';
+import type { ClickFeedback, GameApi, GameState, ItemMark, QualitySetting, SecondaryTarget } from './api';
 import { type Rect, VIEW_ELEVATION, type ViewSpec, basePpm, clampView, projectPoint, screenHeight } from './composition';
 
-const SECONDARY_COUNT = 5;
-/** GPU visibility checks are spent on at most this many shortlisted candidates per puzzle */
-const MAX_CANDIDATES = 60;
-/** last-resort thresholds: below these a position is never used */
-const RECOVERY_VISIBLE = 0.55;
-const RECOVERY_HEAD = 0.7;
-const MIN_VISIBLE = 0.72;
-const MIN_HEAD_VISIBLE = 0.8;
+/** candidate spots measured on the GPU per district before trying the next district */
+const TRIES_PER_DISTRICT = 8;
+/** GPU visibility checks are spent on at most this many candidate spots per puzzle */
+const MAX_TRIES = 120;
+/** CPU-filtered candidate spots kept per district */
+const SPOTS_PER_DISTRICT = 40;
+/** share of an item's own pixels that must stay visible in the scene (worst sampled moment) */
+const MIN_ITEM_VISIBLE = 0.8;
+/** last resort: below this an item position is never used */
+const RECOVERY_ITEM_VISIBLE = 0.6;
+/** an item must cover at least this many id-buffer pixels on its own */
+const MIN_ITEM_PIXELS = 60;
+/** metres kept clear between an item and anyone standing */
+const ITEM_CLEARANCE = 0.7;
+/** crowd-clock moments (movement and pose) at which visibility is sampled: fixed, so a seed reproduces its puzzle */
+const SAMPLE_TIMES = [0, 5.5, 11] as const;
+/** screen band (CSS px) an item must sit in when the view is centred on it: clear of the clock and the list */
+const SAFE_TOP = 90;
+const SAFE_BOTTOM = 190;
 const BASE_AZIMUTH = -0.38;
 /** a composition is only accepted when no more than this share of screen cells is nearly empty */
 const MAX_EMPTY_SHARE = 0.1;
 /** minimum people per square metre of ground shown */
 const MIN_DENSITY = 0.19;
-const MIN_COMPANY = 9;
 
 const INITIAL: GameState = {
   status: 'loading',
@@ -41,6 +55,7 @@ const INITIAL: GameState = {
   wrongClicks: 0,
   hintsUsed: 0,
   secondary: [],
+  itemMarks: [],
   lastClick: null,
   marker: null,
   progress: 0,
@@ -84,19 +99,29 @@ export interface VisibilityResult {
   readonly pixels: number;
 }
 
+/** A ground position an item could rest on. */
+interface ItemSpot {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly district: DistrictId;
+}
+
+export interface ItemDebug extends ItemPlacement {
+  /** measured visibility at placement (body = worst sampled share of its pixels, pixels = its own size) */
+  readonly visibility: VisibilityResult;
+}
+
 export interface PuzzleDebug {
   readonly seed: string;
   readonly view: ViewSpec;
-  readonly hero: { x: number; z: number; district: string };
-  readonly heroOnOpeningScreen: boolean;
+  readonly items: readonly ItemDebug[];
+  readonly itemsOnOpeningScreen: boolean;
   readonly tried: number;
-  readonly scanned: number;
-  readonly shortlisted: number;
+  readonly candidates: number;
   readonly shortlistMs: number;
   readonly totalMs: number;
-  readonly visibility: VisibilityResult;
   readonly occupancy: Occupancy;
-  readonly candidates: number;
 }
 
 export class Game implements GameApi {
@@ -106,17 +131,17 @@ export class Game implements GameApi {
   private town: Town | null = null;
   private serial = 0;
   private readonly projected = new THREE.Vector3();
-  private secondaryPeople = new Map<number, string>();
   private probe: ReturnType<Town['crowd']['createProbe']> | null = null;
   private azimuth = BASE_AZIMUTH;
   private view: ViewSpec | null = null;
   private debug: PuzzleDebug | null = null;
+  private itemVisibilities: VisibilityResult[] = [];
   private puzzleCount = 0;
   private peoplePos = new Float32Array(0);
   private peopleKind = new Uint8Array(0);
   /** the how-to-play card is up: the clock waits and the town cannot be moved or clicked */
   private waiting = false;
-  /** HUD rectangles in CSS px (kept for layout-aware features; the hero is found by panning) */
+  /** HUD rectangles in CSS px (kept for layout-aware features; items are found by panning) */
   hudBlocks: () => readonly Rect[] = () => [];
 
   constructor(private readonly engine: Engine) {
@@ -166,6 +191,8 @@ export class Game implements GameApi {
         if (++n % 4 === 0) await yieldTask();
       }
     }
+    /* every findable item's geometry, so a new puzzle uploads nothing */
+    town.items.ensureUploaded(this.engine.renderer);
     /* picking programs too */
     this.pickAt(width / 2, height / 2);
   }
@@ -200,8 +227,8 @@ export class Game implements GameApi {
     this.peopleKind = kind;
   }
 
-  /** True when a standing position is on land or on a declared walkable surface at its height. */
-  private supported(c: HeroCandidate): boolean {
+  /** True when a ground position is on land or on a declared walkable surface at its height. */
+  private supported(c: { readonly x: number; readonly y: number; readonly z: number }): boolean {
     const town = this.town;
     if (!town) return false;
     if (Math.abs(c.y) < 0.3 && isLand(c.x, c.z)) return true;
@@ -209,14 +236,14 @@ export class Game implements GameApi {
   }
 
   /**
-   * Set up a puzzle: hide the hero somewhere valid, then open on a busy part of town that does not
-   * show him.
+   * Set up a puzzle: open on a busy part of town, then hide five seeded catalogue items elsewhere.
    *
-   * Hard gates for the hero (never traded away): supported ground, clear of the world edge, in
-   * company, and measured visibility of body and head in the id buffer of a view centred on him
-   * (the camera is orthographic with a fixed angle, so occlusion is the same wherever the player
-   * pans). Candidates are shortlisted on the CPU; GPU checks are bounded and yield between
-   * candidates. If nothing passes, explicit recovery limits apply; below those setup fails loudly.
+   * Hard gates for every item (never traded away): supported ground clear of buildings and of
+   * anyone standing, off the opening screen, its own district, in the clear part of the screen when
+   * the view is centred on it, and measured visibility in the id buffer of that view at several
+   * crowd moments (the camera is orthographic with a fixed angle, so occlusion is the same wherever
+   * the player pans). Candidates are filtered on the CPU; GPU checks are bounded and yield between
+   * candidates. If nothing passes, an explicit recovery limit applies; below it setup fails loudly.
    */
   private async beginPuzzle(seedText: string, relocate: boolean): Promise<void> {
     const town = this.town;
@@ -227,95 +254,29 @@ export class Game implements GameApi {
       this.set({ status: 'loading', progress: 0.97 });
       const rng = createRng(hashString(seedText)).fork(`puzzle-${this.puzzleCount}`);
       if (this.puzzleCount === 0) this.azimuth = BASE_AZIMUTH + rng.range(-0.3, 0.3);
-      type Attempt = { c: HeroCandidate; vis: VisibilityResult; heading: number; phase: number };
-      const shortlist: HeroCandidate[] = [];
-      let scanned = 0;
-      for (const c of rng.shuffle(town.heroCandidates())) {
-        if (shortlist.length >= MAX_CANDIDATES || scanned >= 900) break;
-        if (c.x < WORLD.minX + 8 || c.x > WORLD.maxX - 8 || c.z < WORLD.minZ + 8 || !this.supported(c)) continue;
-        scanned++;
-        if (this.companyAt(c.x, c.z) < MIN_COMPANY) continue;
-        shortlist.push(c);
-      }
+      const opening = this.chooseOpening(rng, width, height);
+      const spots = this.itemSpots(rng, opening, width, height);
       const shortlistMs = performance.now() - t0;
-      let chosen = null as Attempt | null;
-      let best = null as Attempt | null;
-      let tried = 0;
-      const centred = (c: HeroCandidate): ViewSpec => clampView({ x: c.x, z: c.z, azimuth: this.azimuth, elevation: VIEW_ELEVATION, ppm: basePpm(width, height) }, width, height);
-      for (const c of shortlist) {
-        tried++;
-        const heading = this.azimuth + rng.range(-0.85, 0.85);
-        const phase = rng.next();
-        town.setHero(c, heading, phase);
-        this.engine.rig.setView(centred(c), true);
-        const vis = this.heroVisibility();
-        const attempt: Attempt = { c, vis, heading, phase };
-        if (!best || Math.min(vis.body, vis.head) > Math.min(best.vis.body, best.vis.head)) best = attempt;
-        if (vis.pixels > 0 && vis.body >= MIN_VISIBLE && vis.head >= MIN_HEAD_VISIBLE) {
-          chosen = attempt;
-          break;
-        }
-        if (tried % 3 === 0) await yieldTask();
-      }
-      /* verified recovery only: the best measured candidate, if it clears the recovery limits */
-      if (!chosen && best && best.vis.pixels > 0 && best.vis.body >= RECOVERY_VISIBLE && best.vis.head >= RECOVERY_HEAD) {
-        town.setHero(best.c, best.heading, best.phase);
-        this.engine.rig.setView(centred(best.c), true);
-        const again = this.heroVisibility();
-        if (again.pixels > 0 && again.body >= RECOVERY_VISIBLE && again.head >= RECOVERY_HEAD) chosen = { ...best, vis: again };
-      }
-      if (!chosen) {
-        throw new Error(`No valid hero position found for seed "${seedText}" (${shortlist.length} shortlisted of ${scanned} scanned)`);
-      }
-      /* opening view: the busiest of a few seeded crops that keep the hero well off screen */
-      const hero = chosen.c;
-      let opening: ViewSpec | null = null;
-      let openingScore = -Infinity;
-      for (let i = 0; i < 40; i++) {
-        const view = clampView(
-          { x: rng.range(WORLD.minX, WORLD.maxX), z: rng.range(WORLD.minZ, 60), azimuth: this.azimuth, elevation: VIEW_ELEVATION, ppm: basePpm(width, height) },
-          width,
-          height,
-        );
-        const p = projectPoint(view, width, height, hero.x, hero.y + 1, hero.z);
-        const away = Math.max(-p.x, p.x - width, -p.y, p.y - height);
-        if (away < Math.min(width, height) * 0.35) continue;
-        const occ = this.occupancy(view, width, height);
-        const ground = (width / view.ppm) * (height / (view.ppm * Math.sin(view.elevation)));
-        /* take the first crop that is properly busy (keeps openings varied); otherwise the busiest seen */
-        if (occ.emptyShare <= MAX_EMPTY_SHARE && occ.total >= ground * MIN_DENSITY) {
-          opening = view;
-          break;
-        }
-        const score = occ.total / ground - occ.emptyShare * 2;
-        if (score > openingScore) {
-          openingScore = score;
-          opening = view;
-        }
-      }
-      if (!opening) throw new Error(`No opening view away from the hero for seed "${seedText}"`);
+      const tried = await this.placeItems(rng, spots, seedText);
       this.view = opening;
       this.engine.rig.setView(opening, true);
+      let candidates = 0;
+      for (const list of spots.values()) candidates += list.length;
       this.debug = {
         seed: seedText,
         view: opening,
-        hero: { x: hero.x, z: hero.z, district: hero.district },
+        items: this.placements().map((p, i) => ({ ...p, visibility: this.itemVisibilities[i] ?? { body: 0, head: 0, pixels: 0 } })),
+        itemsOnOpeningScreen: this.placements().some((_, i) => this.itemOnScreen(i)),
         tried,
-        scanned,
-        shortlisted: shortlist.length,
-        visibility: chosen.vis,
+        candidates,
         occupancy: this.occupancy(opening, width, height),
-        heroOnOpeningScreen: this.heroOnScreen(),
-        candidates: town.heroCandidates().length,
         shortlistMs: Math.round(shortlistMs),
         totalMs: Math.round(performance.now() - t0),
       };
       this.puzzleCount++;
     }
-    const rng2 = createRng(hashString(seedText)).fork('secondary');
-    const pool = rng2.shuffle(town.build.searchables.filter((sch) => town.build.people.get(sch.person).motion < 0)).slice(0, SECONDARY_COUNT);
-    this.secondaryPeople = new Map(pool.map((sch) => [sch.person, sch.label]));
-    const secondary: SecondaryTarget[] = pool.map((sch) => ({ id: String(sch.person), label: sch.label, found: false }));
+    for (let i = 0; i < town.items.count; i++) town.items.setFound(i, false);
+    const secondary: SecondaryTarget[] = this.placements().map((p) => ({ id: p.key, label: p.label, found: false }));
     this.engine.paused = this.state.paused;
     this.set({
       status: 'playing',
@@ -326,21 +287,219 @@ export class Game implements GameApi {
       wrongClicks: 0,
       hintsUsed: 0,
       secondary,
+      itemMarks: [],
       lastClick: null,
       marker: null,
       progress: 1,
     });
   }
 
-  /** People standing within five metres of a ground point. */
-  private companyAt(x: number, z: number): number {
+  /** The busiest of a few seeded crops of the town (the first properly busy one keeps openings varied). */
+  private chooseOpening(rng: Rng, width: number, height: number): ViewSpec {
+    let opening: ViewSpec | null = null;
+    let openingScore = -Infinity;
+    for (let i = 0; i < 40; i++) {
+      const view = clampView(
+        { x: rng.range(WORLD.minX, WORLD.maxX), z: rng.range(WORLD.minZ, 60), azimuth: this.azimuth, elevation: VIEW_ELEVATION, ppm: basePpm(width, height) },
+        width,
+        height,
+      );
+      const occ = this.occupancy(view, width, height);
+      const ground = (width / view.ppm) * (height / (view.ppm * Math.sin(view.elevation)));
+      if (occ.emptyShare <= MAX_EMPTY_SHARE && occ.total >= ground * MIN_DENSITY) return view;
+      const score = occ.total / ground - occ.emptyShare * 2;
+      if (score > openingScore) {
+        openingScore = score;
+        opening = view;
+      }
+    }
+    if (!opening) throw new Error('No opening view found');
+    return opening;
+  }
+
+  /**
+   * CPU shortlist of item spots per district: a step or so away from where townspeople stand (so on
+   * real, reachable ground), clear of building footprints and of anyone standing, well off the
+   * opening screen, and inside the clear part of the screen when the view is centred on the spot.
+   */
+  private itemSpots(rng: Rng, opening: ViewSpec, width: number, height: number): Map<DistrictId, ItemSpot[]> {
+    const out = new Map<DistrictId, ItemSpot[]>();
+    const town = this.town;
+    if (!town) return out;
+    const blocks = town.build.blocks;
+    const ppm = basePpm(width, height);
+    let scanned = 0;
+    for (const c of rng.shuffle(town.heroCandidates())) {
+      if (scanned >= 4000) break;
+      const list = out.get(c.district) ?? [];
+      if (list.length >= SPOTS_PER_DISTRICT) continue;
+      scanned++;
+      const a = rng.next() * Math.PI * 2;
+      const d = rng.range(0.9, 1.7);
+      const x = c.x + Math.sin(a) * d;
+      const z = c.z + Math.cos(a) * d;
+      const spot: ItemSpot = { x, y: c.y, z, district: c.district };
+      if (x < WORLD.minX + 10 || x > WORLD.maxX - 10 || z < WORLD.minZ + 10 || z > WORLD.maxZ - 10) continue;
+      /* not on (or just beside) the opening screen */
+      const p = projectPoint(opening, width, height, x, c.y + 0.4, z);
+      if (Math.max(-p.x, p.x - width, -p.y, p.y - height) < Math.min(width, height) * 0.12) continue;
+      /* reachable on screen: centring the view on it leaves it clear of the clock and of the list */
+      const centred = clampView({ x, z, azimuth: this.azimuth, elevation: VIEW_ELEVATION, ppm }, width, height);
+      const q = projectPoint(centred, width, height, x, c.y + 0.4, z);
+      if (q.x < 60 || q.x > width - 60 || q.y < SAFE_TOP || q.y > height - SAFE_BOTTOM) continue;
+      if (!this.supported(spot)) continue;
+      if (this.clearance(x, z, ITEM_CLEARANCE) < ITEM_CLEARANCE) continue;
+      if (blocks.some((b) => blockContains(b, x, z, 0.35))) continue;
+      list.push(spot);
+      out.set(c.district, list);
+    }
+    return out;
+  }
+
+  /** Distance to the nearest person standing still (stops counting once closer than `limit`). */
+  private clearance(x: number, z: number, limit: number): number {
     const pos = this.peoplePos;
     const kind = this.peopleKind;
-    let n = 0;
+    let best = Infinity;
     for (let i = 0; i < kind.length; i++) {
-      if (kind[i] === 1 && Math.abs((pos[i * 3] as number) - x) < 5 && Math.abs((pos[i * 3 + 2] as number) - z) < 5) n++;
+      if (kind[i] !== 1) continue;
+      const dx = (pos[i * 3] as number) - x;
+      const dz = (pos[i * 3 + 2] as number) - z;
+      if (Math.abs(dx) > 2 || Math.abs(dz) > 2) continue;
+      best = Math.min(best, Math.hypot(dx, dz));
+      if (best < limit) return best;
     }
-    return n;
+    return best;
+  }
+
+  /** Pick five catalogue items and put each in its own district at a verified visible spot. */
+  private async placeItems(rng: Rng, spots: Map<DistrictId, ItemSpot[]>, seedText: string): Promise<number> {
+    const town = this.town;
+    if (!town) return 0;
+    const items = town.items;
+    const defs = rng.shuffle(FIND_ITEMS).slice(0, ITEM_SLOTS);
+    const districts = rng.shuffle([...spots.keys()].sort());
+    const used = new Set<DistrictId>();
+    for (let i = 0; i < items.count; i++) items.hide(i);
+    this.itemVisibilities = [];
+    let tried = 0;
+    for (let slot = 0; slot < defs.length; slot++) {
+      const def = defs[slot];
+      if (!def) continue;
+      type Attempt = { placement: ItemPlacement; vis: VisibilityResult };
+      let chosen: Attempt | null = null;
+      let best: Attempt | null = null;
+      for (const district of districts) {
+        if (used.has(district) || tried >= MAX_TRIES) continue;
+        for (const spot of (spots.get(district) ?? []).slice(0, TRIES_PER_DISTRICT)) {
+          if (tried >= MAX_TRIES) break;
+          tried++;
+          const placement: ItemPlacement = { key: def.key, label: def.label, district, x: spot.x, y: spot.y, z: spot.z, heading: rng.range(-Math.PI, Math.PI) };
+          items.place(slot, placement);
+          const vis = this.itemVisibility(slot);
+          const attempt = { placement, vis };
+          if (!best || vis.body > best.vis.body) best = attempt;
+          if (vis.pixels >= MIN_ITEM_PIXELS && vis.body >= MIN_ITEM_VISIBLE) {
+            chosen = attempt;
+            break;
+          }
+          if (tried % 3 === 0) await yieldTask();
+        }
+        if (chosen) break;
+      }
+      /* verified recovery only: the best measured spot, if it clears the recovery limit */
+      if (!chosen && best && best.vis.pixels >= MIN_ITEM_PIXELS && best.vis.body >= RECOVERY_ITEM_VISIBLE && !used.has(best.placement.district)) chosen = best;
+      if (!chosen) throw new Error(`No visible spot for the ${def.label} with seed "${seedText}" (${tried} spots measured)`);
+      items.place(slot, chosen.placement);
+      used.add(chosen.placement.district);
+      this.itemVisibilities.push(chosen.vis);
+    }
+    return tried;
+  }
+
+  private placements(): ItemPlacement[] {
+    const town = this.town;
+    if (!town) return [];
+    const out: ItemPlacement[] = [];
+    for (let i = 0; i < town.items.count; i++) {
+      const p = town.items.placement(i);
+      if (p) out.push(p);
+    }
+    return out;
+  }
+
+  /**
+   * How much of an item is really visible: its pixels in the scene's id buffer divided by the
+   * pixels of the item rendered alone, in a view centred on it. Sampled at fixed crowd moments
+   * (so passers-by count, and the same seed always measures the same); the worst moment is kept.
+   */
+  itemVisibility(slot: number): VisibilityResult {
+    const town = this.town;
+    const placement = town?.items.placement(slot);
+    if (!town || !placement) return { body: 0, head: 0, pixels: 0 };
+    const { width, height } = this.engine.rig.size;
+    this.engine.rig.setView(clampView({ x: placement.x, z: placement.z, azimuth: this.azimuth, elevation: VIEW_ELEVATION, ppm: basePpm(width, height) }, width, height), true);
+    this.engine.rig.update(0);
+    const rect = this.itemRect(slot, 3);
+    if (!rect) return { body: 0, head: 0, pixels: 0 };
+    const id = itemPickId(slot);
+    const alone = this.engine.readIds(rect.x, rect.y, rect.w, rect.h, (render) => render(), town.items.probeScene(slot));
+    let total = 0;
+    for (let i = 0; i < alone.ids.length; i++) if (alone.ids[i] === id) total++;
+    if (total === 0) return { body: 0, head: 0, pixels: 0 };
+    const uniforms = town.crowdUniforms;
+    const move = uniforms.uMoveTime.value;
+    const pose = uniforms.uPoseTime.value;
+    let worst = 1;
+    for (const t of SAMPLE_TIMES) {
+      uniforms.uMoveTime.value = t;
+      uniforms.uPoseTime.value = t;
+      town.cullNow(this.engine);
+      const scene = this.engine.readIds(rect.x, rect.y, rect.w, rect.h, (render) => {
+        town.setPickMode(true);
+        render();
+        town.setPickMode(false);
+      });
+      let seen = 0;
+      for (let i = 0; i < scene.ids.length; i++) if (scene.ids[i] === id && alone.ids[i] === id) seen++;
+      worst = Math.min(worst, seen / total);
+    }
+    uniforms.uMoveTime.value = move;
+    uniforms.uPoseTime.value = pose;
+    town.cullNow(this.engine);
+    return { body: worst, head: worst, pixels: total };
+  }
+
+  /** Screen rectangle (CSS px, clamped to the canvas) around a placed item in the current view. */
+  private itemRect(slot: number, pad: number): Rect | null {
+    const town = this.town;
+    if (!town) return null;
+    const corners = town.items.corners(slot);
+    if (corners.length === 0) return null;
+    const canvas = this.engine.renderer.domElement;
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (const c of corners) {
+      const p = this.screen(c.x, c.y, c.z);
+      x0 = Math.min(x0, p.x);
+      y0 = Math.min(y0, p.y);
+      x1 = Math.max(x1, p.x);
+      y1 = Math.max(y1, p.y);
+    }
+    x0 = Math.max(0, Math.floor(x0 - pad));
+    y0 = Math.max(0, Math.floor(y0 - pad));
+    x1 = Math.min(canvas.clientWidth, Math.ceil(x1 + pad));
+    y1 = Math.min(canvas.clientHeight, Math.ceil(y1 + pad));
+    if (x1 - x0 < 2 || y1 - y0 < 2) return null;
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+
+  /** True when any part of an item is inside the canvas for the current view. */
+  itemOnScreen(slot: number): boolean {
+    this.engine.rig.update(0);
+    return this.itemRect(slot, 0) !== null;
   }
 
   /** True when any part of the hero is inside the canvas for the current view. */
@@ -505,23 +664,29 @@ export class Game implements GameApi {
     return { x: (v.x * 0.5 + 0.5) * canvas.clientWidth, y: (-v.y * 0.5 + 0.5) * canvas.clientHeight };
   }
 
+  /** Screen positions of the tick markers over found items (only rewritten when they move). */
   private updateMarker(): void {
     const town = this.town;
     const s = this.state;
     if (!town) return;
-    let next: GameState['marker'] = null;
     const ppm = this.engine.rig.pixelsPerMetre;
-    const hero = town.hero.spot;
-    if (s.status === 'won') {
-      const p = this.screen(hero.x, hero.y + 0.95, hero.z);
-      next = { x: p.x, y: p.y, radius: Math.max(30, ppm * 1.35), kind: 'found' };
+    const next: ItemMark[] = [];
+    for (let i = 0; i < town.items.count; i++) {
+      const p = town.items.placement(i);
+      const top = town.items.topOf(i);
+      if (!p || !top || !town.items.isFound(i)) continue;
+      const q = this.screen(top.x, top.y, top.z);
+      next.push({ id: p.key, x: q.x, y: q.y, radius: Math.max(14, ppm * 0.55) });
     }
-    const prev = s.marker;
+    const prev = s.itemMarks;
     const same =
-      (prev === null && next === null) ||
-      (prev !== null && next !== null && prev.kind === next.kind && Math.abs(prev.x - next.x) < 0.4 && Math.abs(prev.y - next.y) < 0.4 && Math.abs(prev.radius - next.radius) < 0.4);
+      prev.length === next.length &&
+      prev.every((m, i) => {
+        const n = next[i];
+        return n !== undefined && n.id === m.id && Math.abs(n.x - m.x) < 0.4 && Math.abs(n.y - m.y) < 0.4 && Math.abs(n.radius - m.radius) < 0.4;
+      });
     if (!same) {
-      this.state = { ...this.state, marker: next };
+      this.state = { ...this.state, itemMarks: next };
       this.dirty = true;
     }
   }
@@ -554,25 +719,24 @@ export class Game implements GameApi {
       .catch(() => this.resolveClick(0, x, y, serial));
   }
 
+
   private resolveClick(id: number, x: number, y: number, serial: number): void {
     const town = this.town;
     if (!town || this.state.status !== 'playing') return;
-    const person = id - 1;
     const feedback = (kind: ClickFeedback['kind'], message: string | null): ClickFeedback => ({ kind, x, y, serial, message });
-    if (id > 0 && person === town.hero.person) {
-      this.set({ status: 'won', lastClick: feedback('hit', null), hintText: null });
+    const slot = itemSlotOfId(id);
+    const placement = slot >= 0 ? town.items.placement(slot) : null;
+    if (placement) {
+      /* finding something twice changes nothing (and is not a wrong click either) */
+      if (town.items.isFound(slot)) return;
+      town.items.setFound(slot, true);
+      const secondary = this.state.secondary.map((t) => (t.id === placement.key ? { ...t, found: true } : t));
+      const won = secondary.length > 0 && secondary.every((t) => t.found);
+      this.set({ secondary, lastClick: feedback('secondary', `You found the ${placement.label}!`), ...(won ? { status: 'won' as const } : {}) });
+      this.updateMarker();
       return;
     }
-    const label = id > 0 ? this.secondaryPeople.get(person) : undefined;
-    if (label !== undefined) {
-      const already = this.state.secondary.find((t) => t.id === String(person))?.found ?? false;
-      this.set({
-        secondary: this.state.secondary.map((t) => (t.id === String(person) ? { ...t, found: true } : t)),
-        lastClick: feedback('secondary', already ? `Already found ${label}.` : `You found ${label}!`),
-      });
-      return;
-    }
-    /* look-alikes get no special feedback: saying what matched would be a hint */
+    /* anyone or anything else is a wrong click, Waldo included */
     this.set({ wrongClicks: this.state.wrongClicks + 1, lastClick: feedback('miss', null) });
   }
 
@@ -650,11 +814,59 @@ export class Game implements GameApi {
     /* intentionally empty */
   }
 
+  renderItemThumbnail(id: string, canvas: HTMLCanvasElement): void {
+    this.town?.items.renderThumbnail(id, this.engine.renderer, canvas);
+  }
+
   /** Dev/test helpers (spoilers!). */
   heroScreen(): { x: number; y: number } {
     const town = this.town;
     if (!town) return { x: 0, y: 0 };
     return this.screen(town.hero.spot.x, town.hero.spot.y + 1.2, town.hero.spot.z);
+  }
+
+  /** Where each of the five items is, whether it is found, and whether it is on screen now. */
+  itemsDebug(): Array<ItemPlacement & { slot: number; found: boolean; onScreen: boolean }> {
+    const town = this.town;
+    if (!town) return [];
+    return this.placements().map((p, slot) => ({ ...p, slot, found: town.items.isFound(slot), onScreen: this.itemOnScreen(slot) }));
+  }
+
+  /**
+   * A canvas position (CSS px) where a click lands on the item right now: the item pixel nearest
+   * the middle of its screen rectangle in the id buffer of the current view, or null when none of
+   * it is visible.
+   */
+  itemHitPoint(slot: number): { x: number; y: number } | null {
+    const town = this.town;
+    if (!town) return null;
+    this.engine.rig.update(0);
+    town.cullNow(this.engine);
+    const rect = this.itemRect(slot, 2);
+    if (!rect) return null;
+    const ids = this.engine.readIds(rect.x, rect.y, rect.w, rect.h, (render) => {
+      town.setPickMode(true);
+      render();
+      town.setPickMode(false);
+    });
+    const id = itemPickId(slot);
+    const cx = ids.width / 2;
+    const cy = ids.height / 2;
+    let best: { x: number; y: number } | null = null;
+    let bestD = Infinity;
+    for (let y = 0; y < ids.height; y++) {
+      for (let x = 0; x < ids.width; x++) {
+        if (ids.ids[y * ids.width + x] !== id) continue;
+        /* prefer pixels with item pixels all around (solid parts, not thin edges) */
+        const solid = [-2, 2].every((d) => ids.ids[y * ids.width + Math.min(ids.width - 1, Math.max(0, x + d))] === id && ids.ids[Math.min(ids.height - 1, Math.max(0, y + d)) * ids.width + x] === id);
+        const d = (x - cx) ** 2 + (y - cy) ** 2 + (solid ? 0 : 1e6);
+        if (d < bestD) {
+          bestD = d;
+          best = { x: rect.x + ((x + 0.5) / ids.width) * rect.w, y: rect.y + ((y + 0.5) / ids.height) * rect.h };
+        }
+      }
+    }
+    return best;
   }
 
   puzzleDebug(): PuzzleDebug | null {

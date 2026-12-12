@@ -96,3 +96,37 @@ export function createClickFeedback(ctx: HudContext): HudPart {
     },
   };
 }
+
+/**
+ * A glowing ring with a tick over every found item, following it on screen as the town is panned
+ * (positions come from GameState.itemMarks, transforms only).
+ */
+export function createItemMarks(): HudPart {
+  const root = el('div', { className: 'wss-item-marks', attrs: { 'aria-hidden': 'true' } });
+  const nodes = new Map<string, HTMLElement>();
+
+  return {
+    el: root,
+    update(prev: GameState | null, next: GameState): void {
+      if (prev !== null && prev.itemMarks === next.itemMarks) return;
+      const live = new Set<string>();
+      for (const m of next.itemMarks) {
+        live.add(m.id);
+        let node = nodes.get(m.id);
+        if (!node) {
+          node = el('div', { className: 'wss-item-mark' }, [el('span', { className: 'wss-item-mark-ring' }), el('span', { className: 'wss-item-mark-tick' }, [icon('check')])]);
+          node.dataset['id'] = m.id;
+          nodes.set(m.id, node);
+          root.appendChild(node);
+        }
+        node.style.transform = translate(m.x, m.y);
+        node.style.setProperty('--wss-r', `${Math.max(12, m.radius).toFixed(1)}px`);
+      }
+      for (const [id, node] of nodes) {
+        if (live.has(id)) continue;
+        node.remove();
+        nodes.delete(id);
+      }
+    },
+  };
+}

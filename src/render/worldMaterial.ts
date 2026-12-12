@@ -93,3 +93,13 @@ export function packWorldGeometry(g: Geo): THREE.BufferGeometry {
   out.computeBoundingBox();
   return out;
 }
+
+/**
+ * The scenery look plus a warm butter glow: a found item switches to this so it lights up in the
+ * town. `emissiveIntensity` may be animated by the owner.
+ */
+export function createGlowMaterial(uniforms: WorldUniforms): THREE.MeshLambertMaterial {
+  const glow = new THREE.MeshLambertMaterial({ emissive: new THREE.Color('#F2D27A'), emissiveIntensity: 0.6 });
+  patch(glow, uniforms, 'world-glow', true);
+  return glow;
+}

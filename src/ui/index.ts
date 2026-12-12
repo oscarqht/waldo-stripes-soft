@@ -1,16 +1,16 @@
-/** Game overlay: elapsed time and the top ten in the corner, then congratulations when Waldo is found. */
+/** Game overlay: elapsed time in the corner, the five things to find along the bottom, then congratulations. */
 import './hud.css';
 import type { GameApi, GameState } from '../game/api';
-import { changed, enteredStatus } from './diff';
+import { changed } from './diff';
 import { createDisposer, el, setText } from './dom';
 import { formatTime } from './format';
 import { createHowToPlay } from './howToPlay';
-import { createBoardModel } from './leaderboard/model';
-import { createSideBoard } from './leaderboard/sideBoard';
 import { rememberReducedMotion } from './preferences';
+import { createProgressStrip } from './progressStrip';
 import { trackSafeInsets } from './safeInsets';
 import type { HudContext, HudPart } from './types';
 import { createWinCard } from './winCard';
+import { createItemMarks } from './worldFx';
 
 export { hudSafeInsets, onHudSafeInsetsChange } from './safeInsets';
 export type { HudRect, HudSafeInsets } from './safeInsets';
@@ -53,17 +53,19 @@ export function mountHud(root: HTMLElement, api: GameApi): HudHandle {
   const refreshClock = (): void => setText(timer, formatTime(api.getState().elapsedMs));
   const clock = window.setInterval(refreshClock, 250);
   disposer.add(() => window.clearInterval(clock));
-  const board = createBoardModel();
-  const side = createSideBoard(board);
-  disposer.add(side.dispose);
-  /* the clock with the top ten under it, in the top right corner */
-  const corner = el('div', { className: 'wss-corner' }, [timer, side.el]);
-  const win = createWinCard(ctx, board);
+  /* the clock in the top right corner */
+  const corner = el('div', { className: 'wss-corner' }, [timer]);
+  /* the five things to find along the bottom, and a tick over each one found in the town */
+  const finds = createProgressStrip(ctx);
+  const marks = createItemMarks();
+  const win = createWinCard(ctx);
   const howTo = createHowToPlay(ctx);
-  const parts: readonly HudPart[] = [howTo, win];
+  const parts: readonly HudPart[] = [finds, marks, howTo, win];
 
   hud.append(
+    marks.el,
     corner,
+    finds.el,
     howTo.el,
     win.el,
     announcer.el,
@@ -75,11 +77,6 @@ export function mountHud(root: HTMLElement, api: GameApi): HudHandle {
     if (next === prev) return;
     syncRootFlags(hud, prev, next);
     refreshClock();
-    /* a puzzle has started: show the current top ten (the win card refreshes it again later) */
-    if (enteredStatus(prev, next, 'playing')) {
-      board.startRun();
-      void board.refresh();
-    }
     parts.forEach((p) => p.update(prev, next));
     prev = next;
   };
