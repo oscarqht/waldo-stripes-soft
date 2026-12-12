@@ -5,7 +5,8 @@ import { debugParams } from './dev/debugParams';
 import { installDevTools } from './dev/devTools';
 import { Town } from './world/town';
 
-const engine = new Engine(document.getElementById('app') as HTMLElement);
+const app = document.getElementById('app') as HTMLElement;
+const engine = new Engine(app);
 const game = new Game(engine);
 /* debugging switches only work on a developer's own machine; a public host ignores them all */
 const params = debugParams(location);
@@ -29,8 +30,28 @@ window.addEventListener('resize', () => game.recompose());
 engine.start();
 
 /* boot timeline for developer evidence (startup measurement); not shown in the product UI */
-const boot: { stage: string; progress: number; marks: Record<string, number> } = { stage: 'building', progress: 0, marks: { start: performance.now() } };
+const boot: { stage: string; progress: number; marks: Record<string, number>; revealView?: { x: number; z: number; ppm: number } } = {
+  stage: 'building',
+  progress: 0,
+  marks: { start: performance.now() },
+};
 if (params.has('dev')) (window as unknown as { __boot: typeof boot }).__boot = boot;
+
+/*
+ * While a puzzle is being prepared the camera warms up every part of town and measures candidate
+ * item spots, so the canvas would show the view jumping around. It stays invisible (index.html)
+ * until the game is ready, which is only after the opening view has been set; it then appears in
+ * the same frame as the how-to-play card, already at that view.
+ */
+game.subscribe((s) => {
+  const ready = s.status !== 'loading';
+  if ((app.dataset['ready'] === 'true') === ready) return;
+  app.dataset['ready'] = String(ready);
+  if (!ready) return;
+  boot.marks.revealed = performance.now();
+  const { x, z, ppm } = engine.rig.state;
+  boot.revealView = { x, z, ppm };
+});
 
 /** Terminal failure state: stop the loading UI and offer a retry with a fresh seed. */
 function fail(error: unknown): void {

@@ -145,6 +145,42 @@ test('opens on a busy scene with five things listed, none of them on screen, and
   expect(errors).toEqual([]);
 });
 
+test('the town only appears once its opening view is set, so nothing jumps while it loads', async ({ page }) => {
+  /* sample every frame from the very start: is the canvas showing, and is the game ready? */
+  await page.addInitScript(() => {
+    const samples: { ready: string; opacity: string }[] = [];
+    (window as unknown as { __reveal: typeof samples }).__reveal = samples;
+    const tick = (): void => {
+      const app = document.getElementById('app');
+      const canvas = app?.querySelector('canvas');
+      if (app && canvas) samples.push({ ready: app.dataset['ready'] ?? '', opacity: getComputedStyle(canvas).opacity });
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  const errors = await open(page, '&seed=e2e-reveal', false);
+  await expect(page.locator('#app')).toHaveAttribute('data-ready', 'true');
+  await expect.poll(() => page.evaluate(() => getComputedStyle(document.querySelector('#app canvas')!).opacity)).toBe('1');
+  const samples = await page.evaluate(() => (window as unknown as { __reveal: { ready: string; opacity: string }[] }).__reveal);
+  const firstReady = samples.findIndex((s) => s.ready === 'true');
+  /* while loading (warm-up renders and item checks all over town) the canvas was never visible */
+  expect(firstReady).toBeGreaterThan(5);
+  expect(samples.slice(0, firstReady).every((s) => s.ready === 'false' && s.opacity === '0')).toBe(true);
+  /* once shown it stays shown */
+  expect(samples.slice(firstReady).every((s) => s.ready === 'true')).toBe(true);
+  /* and it was shown already at the opening view: the view has not moved since */
+  const { reveal, now, opening } = await page.evaluate(() => {
+    const boot = window.__boot as unknown as { revealView: { x: number; z: number; ppm: number } };
+    const s = window.__waldo!.engine.rig.state;
+    const o = (window.__waldo!.puzzle() as unknown as { view: { x: number; z: number; ppm: number } }).view;
+    return { reveal: boot.revealView, now: { x: s.x, z: s.z, ppm: s.ppm }, opening: { x: o.x, z: o.z, ppm: o.ppm } };
+  });
+  expect(reveal).toEqual(opening);
+  expect(now).toEqual(opening);
+  await expect(page.locator('.wss-howto-card')).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test('a debug seed reproduces the things and their spots; an ordinary visit gets a fresh seed', async ({ page }) => {
   await open(page, '&seed=e2e-repro');
   const first = await spots(page);
