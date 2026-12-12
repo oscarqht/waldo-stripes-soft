@@ -16,7 +16,7 @@ import { blockContains } from '../world/kit';
 import { type DistrictId, WORLD, isLand, pointInPolygon } from '../world/layout';
 import type { Town } from '../world/town';
 import type { ClickFeedback, GameApi, GameState, ItemMark, QualitySetting, SecondaryTarget } from './api';
-import { type Rect, VIEW_ELEVATION, type ViewSpec, basePpm, clampView, projectPoint, screenHeight } from './composition';
+import { type Rect, VIEW_ELEVATION, type ViewSpec, ZOOM_MAX, ZOOM_MIN, basePpm, clampView, projectPoint, screenHeight } from './composition';
 
 /** candidate spots measured on the GPU per district before trying the next district */
 const TRIES_PER_DISTRICT = 8;
@@ -137,6 +137,8 @@ export class Game implements GameApi {
   private debug: PuzzleDebug | null = null;
   private itemVisibilities: VisibilityResult[] = [];
   private puzzleCount = 0;
+  /** the normal game scale the current zoom is relative to (0 before the first view) */
+  private zoomBase = 0;
   private peoplePos = new Float32Array(0);
   private peopleKind = new Uint8Array(0);
   /** the how-to-play card is up: the clock waits and the town cannot be moved or clicked */
@@ -147,12 +149,19 @@ export class Game implements GameApi {
   constructor(private readonly engine: Engine) {
     engine.rig.onTap = (x, y) => this.click(x, y);
     engine.onResolutionChange = () => this.recompose();
-    /* panning is clamped to the generated world for the current viewport */
+    /* panning (and zooming out) is clamped to the generated world for the current viewport */
     engine.rig.constrain = (goal) => {
       const { width, height } = engine.rig.size;
       const v = clampView({ x: goal.x, z: goal.z, azimuth: goal.azimuth, elevation: goal.elevation, ppm: goal.ppm }, width, height);
       goal.x = v.x;
       goal.z = v.z;
+      goal.ppm = v.ppm;
+    };
+    /* the player zooms between 0.35x and 4x of the normal scale (mouse wheel, pinch) */
+    engine.rig.zoomLimits = () => {
+      const { width, height } = engine.rig.size;
+      const base = basePpm(width, height);
+      return { min: base * ZOOM_MIN, max: base * ZOOM_MAX };
     };
   }
 
@@ -191,6 +200,9 @@ export class Game implements GameApi {
         if (++n % 4 === 0) await yieldTask();
       }
     }
+    /* the far detail tiers used when the player zooms all the way out */
+    this.engine.rig.setView(clampView({ x: 0, z: -10, azimuth: this.azimuth, elevation: VIEW_ELEVATION, ppm: ppm * ZOOM_MIN }, width, height), true);
+    this.engine.renderOnce();
     /* every findable item's geometry, so a new puzzle uploads nothing */
     town.items.ensureUploaded(this.engine.renderer);
     /* picking programs too */
@@ -259,6 +271,7 @@ export class Game implements GameApi {
       const shortlistMs = performance.now() - t0;
       const tried = await this.placeItems(rng, spots, seedText);
       this.view = opening;
+      this.zoomBase = basePpm(width, height);
       this.engine.rig.setView(opening, true);
       let candidates = 0;
       for (const list of spots.values()) candidates += list.length;
@@ -567,7 +580,11 @@ export class Game implements GameApi {
     if (!this.town || !this.view) return;
     const { width, height } = this.engine.rig.size;
     const s = this.engine.rig.state;
-    const view = clampView({ x: s.x, z: s.z, azimuth: this.azimuth, elevation: VIEW_ELEVATION, ppm: basePpm(width, height) }, width, height);
+    /* keep the player's zoom (relative to the normal scale) across a resize */
+    const base = basePpm(width, height);
+    const zoom = this.zoomBase > 0 ? Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, s.ppm / this.zoomBase)) : 1;
+    this.zoomBase = base;
+    const view = clampView({ x: s.x, z: s.z, azimuth: this.azimuth, elevation: VIEW_ELEVATION, ppm: base * zoom }, width, height);
     this.view = view;
     this.engine.rig.setView(view, true);
     this.updateMarker();
@@ -781,13 +798,13 @@ export class Game implements GameApi {
     /* intentionally empty */
   }
 
-  /* zoom and orbit are not part of the product; these stay as harmless no-ops */
+  /* orbit is not part of the product (rotateBy stays a harmless no-op); zoom is limited by the rig */
   resetView(): void {
     if (this.view) this.engine.rig.setView(this.view);
   }
 
-  zoomBy(_factor: number): void {
-    /* no in-game zoom */
+  zoomBy(factor: number): void {
+    this.engine.rig.zoomBy(factor);
   }
 
   rotateBy(_radians: number): void {
