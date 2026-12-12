@@ -1,11 +1,12 @@
 /**
  * The art-directed elevated three-quarter camera.
  *
- * In the product the scale and angle are fixed (no zoom, no orbit) and the player explores by
- * panning: drag, two-finger scroll, or arrow keys / WASD. Clicks and taps are reported for picking.
- * Zoom and orbit exist solely for development inspection (`interactive = true`, via `?dev=free`).
- * Scale is expressed as pixels-per-metre so framing and level-of-detail decisions are independent
- * of viewport size. Ctrl/pinch wheel gestures are never intercepted, so browser zoom keeps working.
+ * In the product the angle is fixed (no orbit). The player pans by dragging, two-finger touchpad
+ * scrolling or arrow keys / WASD, and zooms within `zoomLimits` with a mouse wheel, a touchpad pinch
+ * (ctrl + wheel, or Safari's gesture events) or a two-finger pinch on a touchscreen. Clicks and taps
+ * are reported for picking. Orbit and unlimited zoom exist solely for development inspection
+ * (`interactive = true`, via `?dev=free`). Scale is expressed as pixels-per-metre so framing and
+ * level-of-detail decisions are independent of viewport size.
  */
 import * as THREE from 'three';
 
@@ -32,6 +33,44 @@ const MAX_PPM = 150;
 const TAP_SLOP = 6;
 const TAP_MS = 450;
 
+/** A step of Chrome and Safari on macOS for one tick of a notched mouse wheel. */
+const MAC_WHEEL_STEP = 4.000244140625;
+/** wheel events closer together than this belong to the same gesture (and keep its source) */
+const WHEEL_STREAM_MS = 140;
+
+export interface WheelSample {
+  readonly deltaX: number;
+  readonly deltaY: number;
+  readonly deltaMode: number;
+}
+
+/**
+ * Best guess at what produced a wheel event: a notched mouse wheel (zooms) or a touchpad's
+ * two-finger scroll (pans). Browsers do not say, so this looks at the event's shape: line/page
+ * units and the macOS notch step mean a wheel; sideways movement and small pixel steps mean a
+ * touchpad. A whole gesture keeps the source of its first event (see CameraRig.onWheel).
+ */
+export function wheelSource(e: WheelSample): 'mouse' | 'touchpad' {
+  if (e.deltaMode !== 0) return 'mouse';
+  if (e.deltaX !== 0) return 'touchpad';
+  const dy = Math.abs(e.deltaY);
+  if (dy === 0) return 'touchpad';
+  if (dy % MAC_WHEEL_STEP === 0) return 'mouse';
+  /* elsewhere one notch is about 100 px (48 to 125 depending on browser and display scaling);
+     a touchpad gesture starts with a few pixels at a time */
+  return Number.isInteger(dy) && dy >= 40 ? 'mouse' : 'touchpad';
+}
+
+/** Zoom factor for one zoom-wheel event (wheel notch, ctrl + wheel, or touchpad pinch step). */
+export function wheelZoomFactor(e: WheelSample, pinch: boolean): number {
+  const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 800 : 1;
+  const dy = e.deltaY * unit;
+  if (dy === 0) return 1;
+  /* a pinch streams many small, proportional steps; a wheel notch is one clear step (8 to 30%) */
+  const step = pinch ? Math.min(Math.abs(dy) * 0.01, 0.3) : Math.min(Math.max(Math.abs(dy) * 0.0016, 0.08), 0.3);
+  return Math.exp(-Math.sign(dy) * step);
+}
+
 export const DEFAULT_VIEW: Readonly<ViewState> = { x: 0, z: 6, azimuth: -0.38, elevation: 0.8, ppm: 28 };
 
 export class CameraRig {
@@ -57,8 +96,13 @@ export class CameraRig {
   private dirty = true;
   private readonly keys = new Set<string>();
   private readonly abort = new AbortController();
-  /** development-only zoom and orbit (never enabled in the product) */
+  private wheelAt = -Infinity;
+  private wheelKind: 'mouse' | 'touchpad' = 'touchpad';
+  private gestureScale = 1;
+  /** development-only orbit and unlimited zoom (never enabled in the product) */
   interactive = false;
+  /** the player's zoom range in pixels per metre (null = no zoom); set by the game */
+  zoomLimits: (() => { readonly min: number; readonly max: number }) | null = null;
   /** panning across the town (the product's only camera control) */
   pannable = true;
   /** keeps a goal view over the generated world; set by the game */
@@ -81,6 +125,9 @@ export class CameraRig {
     dom.addEventListener('pointerup', this.onUp, { signal });
     dom.addEventListener('pointercancel', this.onUp, { signal });
     dom.addEventListener('wheel', this.onWheel, { passive: false, signal });
+    /* Safari reports a touchpad pinch as gesture events rather than ctrl + wheel */
+    dom.addEventListener('gesturestart', this.onGesture as EventListener, { signal });
+    dom.addEventListener('gesturechange', this.onGesture as EventListener, { signal });
     dom.addEventListener('contextmenu', (e) => this.interactive && e.preventDefault(), { signal });
     window.addEventListener('keydown', this.onKeyDown, { signal });
     window.addEventListener('keyup', this.onKeyUp, { signal });
@@ -163,9 +210,26 @@ export class CameraRig {
     this.onInteract?.();
   }
 
+  /** The player may zoom (within zoomLimits), as opposed to the development camera. */
+  private get zoomable(): boolean {
+    return !this.interactive && this.zoomLimits !== null;
+  }
+
+  private clampPpm(ppm: number): number {
+    const limits = this.interactive ? null : this.zoomLimits?.();
+    return limits ? Math.min(limits.max, Math.max(limits.min, ppm)) : Math.min(MAX_PPM, Math.max(this.minPpm, ppm));
+  }
+
+  /** Zoom by a factor about the middle of the screen (within the player's limits). */
+  zoomBy(factor: number): void {
+    this.zoomAt(factor, this.width / 2, this.height / 2);
+    this.clampGoal();
+    this.wake();
+  }
+
   private clampGoal(): void {
     const g = this.goal;
-    g.ppm = Math.min(MAX_PPM, Math.max(this.minPpm, g.ppm));
+    g.ppm = this.clampPpm(g.ppm);
     g.elevation = Math.min(MAX_EL, Math.max(MIN_EL, g.elevation));
     g.x = Math.min(this.bounds.maxX, Math.max(this.bounds.minX, g.x));
     g.z = Math.min(this.bounds.maxZ, Math.max(this.bounds.minZ, g.z));
@@ -185,7 +249,7 @@ export class CameraRig {
   private zoomAt(factor: number, px: number, py: number): void {
     const g = this.goal;
     const before = g.ppm;
-    g.ppm = Math.min(MAX_PPM, Math.max(this.minPpm, g.ppm * factor));
+    g.ppm = this.clampPpm(g.ppm * factor);
     const cx = px - this.width / 2;
     const cy = py - this.height / 2;
     const k = 1 / before - 1 / g.ppm;
@@ -240,6 +304,15 @@ export class CameraRig {
       } else {
         this.pan(dx, dy);
       }
+    } else if (this.pointers.size === 2 && this.zoomable) {
+      /* touchscreen pinch: zoom about the fingers and follow their midpoint (no rotation) */
+      const [a, b] = [...this.pointers.values()];
+      if (a && b) {
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        if (this.pinchDist > 0 && dist > 0) this.zoomAt(dist / this.pinchDist, (a.x + b.x) / 2, (a.y + b.y) / 2);
+        this.pan(dx / 2, dy / 2);
+        this.pinchDist = dist;
+      }
     } else if (this.pointers.size === 2 && this.interactive) {
       const [a, b] = [...this.pointers.values()];
       if (a && b) {
@@ -281,7 +354,25 @@ export class CameraRig {
   };
 
   private readonly onWheel = (e: WheelEvent): void => {
-    /* ctrl + wheel / trackpad pinch is the browser's zoom gesture: never intercept it */
+    if (this.zoomable && this.pannable) {
+      e.preventDefault();
+      const now = performance.now();
+      /* one gesture keeps one meaning: a touchpad flick never turns into a zoom halfway through */
+      if (now - this.wheelAt > WHEEL_STREAM_MS) this.wheelKind = wheelSource(e);
+      else if (e.deltaX !== 0 && e.deltaMode === 0) this.wheelKind = 'touchpad';
+      this.wheelAt = now;
+      if (e.ctrlKey || this.wheelKind === 'mouse') {
+        /* ctrl + wheel is what browsers send for a touchpad pinch (and for ctrl + mouse wheel) */
+        this.zoomAt(wheelZoomFactor(e, e.ctrlKey && this.wheelKind !== 'mouse'), e.offsetX, e.offsetY);
+      } else {
+        const unit = e.deltaMode === 1 ? 32 : 1;
+        this.pan(-e.deltaX * unit, -e.deltaY * unit);
+      }
+      this.clampGoal();
+      this.wake();
+      return;
+    }
+    /* without player zoom, ctrl + wheel / touchpad pinch stays the browser's own zoom gesture */
     if (e.ctrlKey && !this.interactive) return;
     if (!this.interactive) {
       if (!this.pannable) return;
@@ -301,6 +392,24 @@ export class CameraRig {
     }
     this.clampGoal();
     this.wake();
+  };
+
+  /** Safari touchpad pinch: `scale` is cumulative since gesturestart. */
+  private readonly onGesture = (e: Event & { scale?: number; clientX?: number; clientY?: number }): void => {
+    if (!this.zoomable || !this.pannable) return;
+    e.preventDefault();
+    const scale = e.scale ?? 1;
+    if (e.type === 'gesturestart') {
+      this.gestureScale = scale || 1;
+      return;
+    }
+    if (scale > 0 && this.gestureScale > 0) {
+      const r = this.dom.getBoundingClientRect();
+      this.zoomAt(scale / this.gestureScale, (e.clientX ?? r.left + r.width / 2) - r.left, (e.clientY ?? r.top + r.height / 2) - r.top);
+      this.gestureScale = scale;
+      this.clampGoal();
+      this.wake();
+    }
   };
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {

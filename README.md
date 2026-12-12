@@ -37,8 +37,10 @@ analytics or advertising.
 
 - **Start:** a small how-to-play card opens every visit. The clock starts when you press Start.
   Until then the town cannot be moved or clicked (the crowd keeps moving behind the card).
-- **Look around:** drag, two-finger scroll, or arrow keys / WASD. There is no in-game zoom (browser
-  zoom still works).
+- **Look around:** drag, two-finger touchpad scroll, or arrow keys / WASD.
+- **Zoom:** mouse wheel, touchpad pinch, or two-finger pinch on a touchscreen, from 0.35x to 4x the
+  normal scale, about the cursor or fingers. Browser page zoom gestures are taken over by the game on
+  its canvas.
 - **Find:** click or tap one of the listed things when you spot it. Its entry in the list lights up
   with a tick, and the thing itself glows in the town with a tick over it. Clicking anything else,
   Waldo included, counts as a wrong click; clicking something you already found does nothing.
@@ -140,6 +142,9 @@ TypeScript (strict), [Three.js](https://threejs.org) and [Vite](https://vite.dev
 
 ## Known limitations
 
+- Browsers do not say whether a wheel event came from a mouse or a touchpad, so the game guesses
+  from the event (notch-sized steps zoom, small or sideways steps pan; `wheelSource()` in
+  `src/render/cameraRig.ts`). Unusual mice or touchpad drivers may get the other behaviour.
 - The HUD is intentionally minimal: there are no on-screen pause, reduced-motion or quality
   controls. Pause and reduced motion are implemented and tested through the game API. The game
   always starts fully animated: it does not switch to reduced motion from the OS setting, because

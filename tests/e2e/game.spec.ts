@@ -160,44 +160,110 @@ test('a debug seed reproduces the things and their spots; an ordinary visit gets
   expect(a).not.toEqual(b);
 });
 
-test('the player can pan but never zoom', async ({ page }) => {
-  await open(page, '&seed=e2e-pan');
+test('the player pans by dragging or touchpad scrolling and zooms with the mouse wheel or a pinch', async ({ page }) => {
+  const errors = await open(page, '&seed=e2e-pan');
   const start = await view(page);
+  const base = start.ppm;
   const box = (await page.locator('#app canvas').boundingBox())!;
   const cx = box.x + box.width / 2;
-  const cy = box.y + box.height / 2;
+  const cy = box.y + box.height * 0.4;
+  const settle = () => page.waitForTimeout(600);
+
+  /* drag pans at the same scale */
   await page.mouse.move(cx, cy);
   await page.mouse.down();
   await page.mouse.move(cx - 220, cy - 90, { steps: 12 });
   await page.mouse.up();
-  await page.waitForTimeout(700);
+  await settle();
   const dragged = await view(page);
   expect(Math.hypot(dragged.x - start.x, dragged.z - start.z)).toBeGreaterThan(3);
-  expect(dragged.ppm).toBe(start.ppm);
-  expect(dragged.azimuth).toBe(start.azimuth);
-  /* wheel scroll pans; ctrl+wheel (browser zoom / pinch) is never intercepted and changes nothing */
-  await page.mouse.wheel(0, 240);
-  await page.waitForTimeout(500);
+  expect(dragged.ppm).toBe(base);
+
+  /* touchpad two-finger scrolling (small pixel steps with sideways movement) pans */
+  for (let i = 0; i < 12; i++) await page.mouse.wheel(2, 9);
+  await settle();
   const scrolled = await view(page);
-  expect(Math.hypot(scrolled.x - dragged.x, scrolled.z - dragged.z)).toBeGreaterThan(2);
-  expect(scrolled.ppm).toBe(start.ppm);
+  expect(Math.hypot(scrolled.x - dragged.x, scrolled.z - dragged.z)).toBeGreaterThan(1);
+  expect(scrolled.ppm).toBe(base);
+
+  /* a mouse wheel zooms in about the cursor, up to 4x */
+  const groundUnder = () =>
+    page.evaluate(([x, y]) => {
+      const s = window.__waldo!.engine.rig.state;
+      const { width, height } = window.__waldo!.engine.rig.size;
+      const ca = Math.cos(s.azimuth);
+      const sa = Math.sin(s.azimuth);
+      const right = (x - width / 2) / s.ppm;
+      const up = -(y - height / 2) / (s.ppm * Math.sin(0.72));
+      return { x: s.x + right * ca - up * sa, z: s.z - right * sa - up * ca };
+    }, [cx - box.x + 150, cy - box.y] as const);
+  await page.mouse.move(cx + 150, cy);
+  const anchor = await groundUnder();
+  await page.mouse.wheel(0, -100);
+  await settle();
+  const zoomed = await view(page);
+  expect(zoomed.ppm).toBeGreaterThan(base * 1.08);
+  const after = await groundUnder();
+  expect(Math.hypot(after.x - anchor.x, after.z - anchor.z)).toBeLessThan(0.5);
+  for (let i = 0; i < 30; i++) await page.mouse.wheel(0, -100);
+  await settle();
+  expect((await view(page)).ppm).toBeCloseTo(base * 4, 3);
+
+  /* and out again, down to 0.35x (or as far as still shows only town) */
+  for (let i = 0; i < 40; i++) await page.mouse.wheel(0, 100);
+  await settle();
+  const out = (await view(page)).ppm;
+  expect(out).toBeLessThan(base * 0.5);
+  expect(out).toBeGreaterThanOrEqual(base * 0.35 - 1e-6);
+
+  /* a touchpad pinch arrives as ctrl + wheel: it zooms the town, not the page */
+  const beforePinch = (await view(page)).ppm;
   await page.keyboard.down('Control');
-  await page.mouse.wheel(0, -300);
+  for (let i = 0; i < 10; i++) await page.mouse.wheel(0, -6);
   await page.keyboard.up('Control');
-  /* no key zooms, including the chord that used to be a hidden zoom on Waldo */
+  await settle();
+  expect((await view(page)).ppm).toBeGreaterThan(beforePinch * 1.4);
+  expect(await page.evaluate(() => window.visualViewport?.scale ?? 1)).toBe(1);
+
+  /* a two-finger pinch on a touchscreen zooms too */
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', d: number) =>
+    cdp.send('Input.dispatchTouchEvent', {
+      type,
+      touchPoints: type === 'touchEnd' ? [] : [{ x: cx - d, y: cy, id: 1 }, { x: cx + d, y: cy, id: 2 }],
+    });
+  const beforeTouch = (await view(page)).ppm;
+  await touch('touchStart', 40);
+  for (let d = 50; d <= 120; d += 10) await touch('touchMove', d);
+  await touch('touchEnd', 120);
+  await settle();
+  const pinched = await view(page);
+  expect(pinched.ppm).toBeGreaterThan(beforeTouch * 1.8);
+  expect(await page.evaluate(() => window.visualViewport?.scale ?? 1)).toBe(1);
+
+  /* the angle never changes, and no key zooms or rotates */
+  const keyBefore = await view(page);
   for (const key of ['+', '=', '-', 'q', 'e', '0', 'Meta+Shift+KeyC', 'Control+Shift+KeyC']) await page.keyboard.press(key);
   await page.waitForTimeout(400);
-  const after = await view(page);
-  /* (the browser's own zoom may resize the page; the game's scale and angle must not change) */
-  expect(after.ppm).toBe(start.ppm);
-  expect(after.azimuth).toBe(start.azimuth);
+  const keyAfter = await view(page);
+  expect(keyAfter.ppm).toBe(keyBefore.ppm);
+  expect(keyAfter.azimuth).toBe(start.azimuth);
   await page.keyboard.down('ArrowRight');
   await page.waitForTimeout(500);
   await page.keyboard.up('ArrowRight');
   await page.waitForTimeout(400);
   const keyed = await view(page);
-  expect(Math.hypot(keyed.x - after.x, keyed.z - after.z)).toBeGreaterThan(2);
-  expect(keyed.ppm).toBe(start.ppm);
+  expect(Math.hypot(keyed.x - keyAfter.x, keyed.z - keyAfter.z)).toBeGreaterThan(1);
+  expect(keyed.azimuth).toBe(start.azimuth);
+
+  /* things are still found by clicking them while zoomed */
+  await page.evaluate(() => window.__waldo!.focusItem(0));
+  await page.waitForTimeout(400);
+  expect((await view(page)).ppm).not.toBe(base);
+  await find(page, 0);
+  await expect(page.locator('.wss-chip[data-found="true"]')).toHaveCount(1);
+  expect((await state(page)).wrongClicks).toBe(0);
+  expect(errors).toEqual([]);
 });
 
 test('anything else is a wrong click, Waldo included; finding all five lights them up and wins', async ({ page }) => {
@@ -316,7 +382,7 @@ test('pause freezes motion and reduced motion stops locomotion', async ({ page }
   expect(d.pose).toBe(c.pose);
   /* searching still works while paused */
   const start = await view(page);
-  await page.mouse.wheel(0, 200);
+  for (let i = 0; i < 12; i++) await page.mouse.wheel(2, 9);
   await page.waitForTimeout(400);
   expect((await view(page)).z).not.toBe(start.z);
   await page.evaluate(() => {

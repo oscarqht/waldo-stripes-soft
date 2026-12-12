@@ -40,6 +40,10 @@ export function basePpm(width: number, height: number): number {
   return Math.max(26, Math.min(34, 20 + minDim / 64));
 }
 
+/** The player's zoom range, as multiples of the normal game scale (basePpm). */
+export const ZOOM_MIN = 0.35;
+export const ZOOM_MAX = 4;
+
 /** On-screen height in CSS px of something `metres` tall standing on the ground. */
 export function screenHeight(ppm: number, metres: number): number {
   return metres * ppm * Math.cos(VIEW_ELEVATION);
