@@ -20,6 +20,7 @@ interface Dev {
       status: string;
       seed: string;
       wrongClicks: number;
+      hintsUsed: number;
       paused: boolean;
       elapsedMs: number;
       secondary: { id: string; label: string; found: boolean }[];
@@ -29,6 +30,8 @@ interface Dev {
     setWaiting(on: boolean): void;
     setReducedMotion(on: boolean): void;
     newPuzzle(seed?: string): void;
+    requestHint(): void;
+    zoomBy(factor: number): void;
     heroOnScreen(): boolean;
     recompose(): void;
   };
@@ -131,7 +134,7 @@ test('opens on a busy scene with five things listed, none of them on screen, and
   const viewport = page.viewportSize()!;
   expect(viewport.height - (box.y + box.height)).toBeLessThan(40);
 
-  /* the clock stays in the top right; no top ten, no save-my-time form, no Share on X, no hints */
+  /* the clock stays in the top right; no top ten, no save-my-time form, no Share on X */
   await expect(page.getByRole('timer')).toBeVisible();
   const clock = (await page.getByRole('timer').boundingBox())!;
   expect(clock.y).toBeLessThan(60);
@@ -140,7 +143,9 @@ test('opens on a busy scene with five things listed, none of them on screen, and
   await expect(page.getByRole('link', { name: /share/i })).toHaveCount(0);
   const text = (await page.locator('#ui').innerText()).toLowerCase();
   expect(text).not.toContain('leaderboard');
-  expect(text).not.toContain('hint');
+  /* the only hint on offer is the Hint button in the list header (nothing is revealed until it is pressed) */
+  await expect(page.locator('.wss-finds-head').getByRole('button', { name: /^Hint/ })).toBeEnabled();
+  expect((await state(page)).hintsUsed).toBe(0);
   expect(await page.locator('#app canvas').count()).toBe(1);
   expect(errors).toEqual([]);
 });
@@ -395,10 +400,99 @@ test('anything else is a wrong click, Waldo included; finding all five lights th
   await expect(card).toContainText('Congrats!');
   await expect(card.locator('.wss-win-time')).toHaveText(/^You found all 5 things in \d+:\d\d\.\d$/);
   await expect(card.locator('.wss-win-wrong')).toHaveText(`Wrong clicks: ${won.wrongClicks}`);
+  await expect(card.locator('.wss-win-hints')).toBeHidden();
+  await expect(page.getByRole('button', { name: /^Hint/ })).toBeDisabled();
   /* no leaderboard of any kind */
   await expect(card.getByRole('link')).toHaveCount(0);
   await expect(card.locator('input, form, .wss-board')).toHaveCount(0);
   expect((await card.innerText()).toLowerCase()).not.toMatch(/share|save my time|leaderboard|username/);
+  expect(errors).toEqual([]);
+});
+
+/** Resolves once the camera has stopped gliding. */
+async function settled(page: Page): Promise<void> {
+  let last = await view(page);
+  for (let i = 0; i < 40; i++) {
+    await page.waitForTimeout(120);
+    const now = await view(page);
+    if (now.x === last.x && now.z === last.z && now.ppm === last.ppm) return;
+    last = now;
+  }
+  throw new Error('the view never settled');
+}
+
+test('the Hint button ticks off the closest thing and glides the view onto it', async ({ page }) => {
+  const errors = await open(page, '&seed=e2e-hint', false);
+  /* before Start a hint does nothing */
+  await page.evaluate(() => window.__waldo!.game.requestHint());
+  expect((await state(page)).hintsUsed).toBe(0);
+  await page.getByRole('button', { name: 'Start' }).click();
+  const button = page.getByRole('button', { name: /^Hint/ });
+  await expect(button).toBeVisible();
+  await expect(button).toBeEnabled();
+  /* the button sits in the list header and leaves the strip clear of the play area it already used */
+  const strip = (await page.locator('.wss-finds').boundingBox())!;
+  const viewport = page.viewportSize()!;
+  expect(viewport.height - strip.y).toBeLessThan(190);
+
+  /* zoomed out first: the hint zooms back in to (at least) the normal scale */
+  const base = (await view(page)).ppm;
+  await page.evaluate(() => window.__waldo!.game.zoomBy(0.6));
+  await settled(page);
+  expect((await view(page)).ppm).toBeLessThan(base * 0.95);
+
+  for (let n = 1; n <= 5; n++) {
+    await settled(page);
+    const from = await view(page);
+    const list = await items(page);
+    let expected = -1;
+    let best = Infinity;
+    list.forEach((it, i) => {
+      const d = Math.hypot(it.x - from.x, it.z - from.z);
+      if (!it.found && d < best) {
+        best = d;
+        expected = i;
+      }
+    });
+    await button.click();
+    await expect.poll(async () => (await items(page))[expected]?.found, { timeout: 5_000 }).toBe(true);
+    const s = await state(page);
+    expect(s.hintsUsed).toBe(n);
+    expect(s.wrongClicks).toBe(0);
+    expect(s.secondary.filter((t) => t.found)).toHaveLength(n);
+    const target = list[expected]!;
+    await expect(page.locator(`.wss-chip[data-id="${target.key}"]`)).toHaveAttribute('data-found', 'true');
+    await expect(page.locator('.wss-finds-count')).toHaveText(`${n} / 5`);
+    if (n === 1) {
+      /* it glides there (not a jump): part-way through, the view is between the start and the item */
+      await page.waitForTimeout(40);
+      const mid = await view(page);
+      const total = Math.hypot(target.x - from.x, target.z - from.z);
+      expect(total).toBeGreaterThan(5);
+      expect(Math.hypot(target.x - mid.x, target.z - mid.z)).toBeLessThan(total);
+    }
+    /* once settled the item is in view at a readable scale, with its glowing tick above the list */
+    await settled(page);
+    const at = await view(page);
+    expect(at.ppm).toBeGreaterThanOrEqual(base * 0.999);
+    expect((await items(page))[expected]?.onScreen).toBe(true);
+    const tick = (await page.locator(`.wss-item-mark[data-id="${target.key}"] .wss-item-mark-tick`).boundingBox())!;
+    expect(tick.x).toBeGreaterThan(0);
+    expect(tick.x + tick.width).toBeLessThan(viewport.width);
+    expect(tick.y).toBeGreaterThan(0);
+    expect(tick.y + tick.height).toBeLessThan(strip.y);
+    expect(await page.evaluate((s) => window.__waldo!.itemHitPoint(s), expected)).not.toBeNull();
+  }
+
+  /* the fifth hint wins; nothing is left to hint at */
+  await expect.poll(async () => (await state(page)).status, { timeout: 5_000 }).toBe('won');
+  await expect(button).toBeDisabled();
+  const card = page.locator('.wss-win-card');
+  await expect(card).toBeVisible();
+  await expect(card.locator('.wss-win-hints')).toHaveText('Hints used: 5');
+  await expect(card.locator('.wss-win-wrong')).toHaveText('Wrong clicks: 0');
+  await page.evaluate(() => window.__waldo!.game.requestHint());
+  expect((await state(page)).hintsUsed).toBe(5);
   expect(errors).toEqual([]);
 });
 
@@ -480,9 +574,10 @@ test('a how-to-play card holds the clock and the town until Start', async ({ pag
   await expect(card.getByRole('listitem')).toHaveCount(3);
   await expect(card).toContainText('listed along the bottom of the screen');
   await expect(card).toContainText('Find all five to win');
+  await expect(card).toContainText('Press Hint');
   /* it explains the rules only: no word on where anything is, and nothing about Waldo or a leaderboard */
   const words = (await card.innerText()).toLowerCase();
-  expect(words).not.toMatch(/hint|near|district|waldo|leaderboard/);
+  expect(words).not.toMatch(/near|district|waldo|leaderboard/);
   for (const label of (await state(page)).secondary.map((t) => t.label)) expect(words).not.toContain(label);
   await expect(startButton).toBeFocused();
 

@@ -50,6 +50,7 @@ export interface GameState {
   readonly hintText: string | null;
   readonly elapsedMs: number;
   readonly wrongClicks: number;
+  /** items ticked off by the Hint button */
   readonly hintsUsed: number;
   readonly secondary: readonly SecondaryTarget[];
   /** screen positions (CSS px) of the tick markers over found items, in list order */
@@ -73,7 +74,10 @@ export interface GameApi {
   setWaiting(waiting: boolean): void;
   setReducedMotion(on: boolean): void;
   setQuality(q: QualitySetting): void;
-  /** Advance to the next hint level (1 → 2 → 3). Level 3 (reveal) must be confirmed by the HUD first. */
+  /**
+   * Hint: the unfound item closest to the middle of the view is ticked off (counted in hintsUsed,
+   * never as a wrong click) and the view glides onto it. Ignored unless a puzzle is being played.
+   */
   requestHint(): void;
   resetView(): void;
   zoomBy(factor: number): void;
