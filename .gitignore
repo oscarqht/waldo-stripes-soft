@@ -22,3 +22,6 @@ coverage/
 # hidden tool folders (editors, assistants, hosting tools): nothing in them belongs in the repository
 .*/
 !.github/
+.worktrees
+.alpha-bro
+.raft
