@@ -20,6 +20,7 @@ import type { Engine } from '../render/engine';
 import { type WorldMaterials, type WorldUniforms, createWorldMaterials, createWorldUniforms } from '../render/worldMaterial';
 import { DISTRICT_BUILDERS } from './districts/index';
 import { DynamicProps } from './dynamicProps';
+import { FindItems } from './findItems';
 import { Kit, type TargetSpot, type TownBuild } from './kit';
 import {
   BEACH_WATERLINE,
@@ -87,6 +88,8 @@ export class Town {
 
   crowd!: CrowdRenderer;
   hero!: Hero;
+  /** the five things to find (placed per puzzle by the game) */
+  items!: FindItems;
   buildMs = 0;
   private readonly options: Map<string, RigOption>;
   private readonly only: readonly DistrictId[] | undefined;
@@ -194,7 +197,8 @@ export class Town {
     u.uRoute.value = mt.route;
     this.crowd = new CrowdRenderer(this.build.people, this.build.motion, this.options, this.crowdMaterials, this.crowdUniforms, this.jointTexture);
     this.crowd.build();
-    this.group.add(this.build.statics.group, this.build.dynamics.group, this.crowd.group);
+    this.items = new FindItems(this.worldMaterials, this.worldUniforms);
+    this.group.add(this.build.statics.group, this.build.dynamics.group, this.crowd.group, this.items.group);
   }
 
   private terrain(): void {
@@ -364,6 +368,7 @@ export class Town {
     this.crowdUniforms.uPoseTime.value += reducedMotion ? animDt * 0.2 : animDt;
     this.crowdUniforms.uMoveTime.value += reducedMotion ? 0 : animDt;
     this.worldUniforms.uSwayTime.value += reducedMotion ? animDt * 0.15 : animDt;
+    this.items.update(reducedMotion ? 0 : animDt);
     const s = engine.rig.state;
     const size = engine.rig.size;
     const v = this.lastView;
@@ -401,12 +406,14 @@ export class Town {
     this.crowd.setPickMode(on);
     this.build.statics.setPickMode(on, this.worldMaterials, this.water);
     this.build.dynamics.setPickMode(on);
+    this.items.setPickMode(on);
   }
 
   dispose(): void {
     this.crowd.dispose();
     this.build.statics.dispose();
     this.build.dynamics.dispose();
+    this.items.dispose();
     this.build.people.dispose();
     this.build.poses.dispose();
     this.build.palette.dispose();

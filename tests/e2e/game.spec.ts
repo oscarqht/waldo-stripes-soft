@@ -1,9 +1,30 @@
 import { type Page, expect, test } from '@playwright/test';
 
+interface ItemInfo {
+  key: string;
+  label: string;
+  district: string;
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  slot: number;
+  found: boolean;
+  onScreen: boolean;
+}
+
 /** Minimal shape of the developer hooks installed by `?dev` (see src/dev/devTools.ts). */
 interface Dev {
   game: {
-    getState(): { status: string; seed: string; wrongClicks: number; paused: boolean; elapsedMs: number };
+    getState(): {
+      status: string;
+      seed: string;
+      wrongClicks: number;
+      paused: boolean;
+      elapsedMs: number;
+      secondary: { id: string; label: string; found: boolean }[];
+      itemMarks: { id: string; x: number; y: number }[];
+    };
     setPaused(on: boolean): void;
     setWaiting(on: boolean): void;
     setReducedMotion(on: boolean): void;
@@ -23,7 +44,13 @@ interface Dev {
   };
   view(v: { x?: number; z?: number }): void;
   heroScreen(): { x: number; y: number };
-  puzzle(): { hero: { x: number; z: number; district: string }; heroOnOpeningScreen: boolean; visibility: { body: number; head: number; pixels: number } };
+  items(): ItemInfo[];
+  itemHitPoint(slot: number): { x: number; y: number } | null;
+  focusItem(slot: number): void;
+  puzzle(): {
+    items: (Omit<ItemInfo, 'slot' | 'found' | 'onScreen'> & { visibility: { body: number; pixels: number } })[];
+    itemsOnOpeningScreen: boolean;
+  };
 }
 declare global {
   interface Window {
@@ -51,41 +78,92 @@ async function open(page: Page, query: string, start = true): Promise<string[]> 
 
 const state = (page: Page) => page.evaluate(() => window.__waldo!.game.getState());
 const view = (page: Page) => page.evaluate(() => ({ ...window.__waldo!.engine.rig.state }));
+const items = (page: Page) => page.evaluate(() => window.__waldo!.items());
+const spots = (page: Page) => page.evaluate(() => window.__waldo!.puzzle().items.map(({ key, district, x, y, z, heading }) => ({ key, district, x, y, z, heading })));
 
-test('opens on a busy scene without Waldo on screen, with no hints or picture of him', async ({ page }) => {
+/** Pan to an item and click it where it is really visible; resolves with the canvas point clicked. */
+async function find(page: Page, slot: number): Promise<{ x: number; y: number }> {
+  await page.evaluate((s) => window.__waldo!.focusItem(s), slot);
+  await page.waitForTimeout(300);
+  const hit = await page.evaluate((s) => window.__waldo!.itemHitPoint(s), slot);
+  expect(hit).not.toBeNull();
+  await page.mouse.click(hit!.x, hit!.y);
+  await expect.poll(async () => (await items(page))[slot]?.found, { timeout: 10_000 }).toBe(true);
+  return hit!;
+}
+
+/** Opaque pixels drawn into each thumbnail canvas of the list. */
+const thumbnailInk = (page: Page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll<HTMLCanvasElement>('canvas.wss-chip-thumb')].map((c) => {
+      const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      for (let i = 3; i < d.length; i += 4) if ((d[i] as number) > 0) n++;
+      return n / (c.width * c.height);
+    }),
+  );
+
+test('opens on a busy scene with five things listed, none of them on screen, and no leaderboard', async ({ page }) => {
   const errors = await open(page, '&seed=e2e-open');
   const puzzle = await page.evaluate(() => window.__waldo!.puzzle());
-  expect(puzzle.heroOnOpeningScreen).toBe(false);
-  expect(await page.evaluate(() => window.__waldo!.game.heroOnScreen())).toBe(false);
-  expect(puzzle.visibility.pixels).toBeGreaterThan(0);
-  expect(puzzle.visibility.body).toBeGreaterThanOrEqual(0.55);
-  expect(puzzle.visibility.head).toBeGreaterThanOrEqual(0.7);
-  /* the only canvas is the world itself (no reference portrait) and the HUD offers no hint */
-  expect(await page.locator('canvas').count()).toBe(1);
-  expect((await page.locator('#ui').innerText()).toLowerCase()).not.toContain('hint');
-  await expect(page.locator('[role="timer"]')).toBeVisible();
+  expect(puzzle.items).toHaveLength(5);
+  expect(new Set(puzzle.items.map((i) => i.key)).size).toBe(5);
+  /* spread over five different districts, each clearly visible where it was put */
+  expect(new Set(puzzle.items.map((i) => i.district)).size).toBe(5);
+  for (const i of puzzle.items) {
+    expect(i.visibility.pixels).toBeGreaterThan(0);
+    expect(i.visibility.body).toBeGreaterThanOrEqual(0.6);
+  }
+  /* none on the opening screen */
+  expect(puzzle.itemsOnOpeningScreen).toBe(false);
+  expect((await items(page)).some((i) => i.onScreen)).toBe(false);
+
+  /* the list along the bottom: five names, each with a drawn 3D picture, none ticked yet */
+  const list = page.locator('.wss-finds');
+  await expect(list).toBeVisible();
+  const chips = list.locator('.wss-chip');
+  await expect(chips).toHaveCount(5);
+  await expect(list.locator('.wss-chip-text')).toHaveText(puzzle.items.map((i) => i.label));
+  await expect(list.locator('.wss-chip[data-found="true"]')).toHaveCount(0);
+  await expect(list.locator('.wss-finds-count')).toHaveText('0 / 5');
+  for (const ink of await thumbnailInk(page)) expect(ink).toBeGreaterThan(0.08);
+  const box = (await list.boundingBox())!;
+  const viewport = page.viewportSize()!;
+  expect(viewport.height - (box.y + box.height)).toBeLessThan(40);
+
+  /* the clock stays in the top right; no top ten, no save-my-time form, no Share on X, no hints */
+  await expect(page.getByRole('timer')).toBeVisible();
+  const clock = (await page.getByRole('timer').boundingBox())!;
+  expect(clock.y).toBeLessThan(60);
+  expect(viewport.width - (clock.x + clock.width)).toBeLessThan(40);
+  await expect(page.locator('.wss-side-board, .wss-board, .wss-side-open')).toHaveCount(0);
+  await expect(page.getByRole('link', { name: /share/i })).toHaveCount(0);
+  const text = (await page.locator('#ui').innerText()).toLowerCase();
+  expect(text).not.toContain('leaderboard');
+  expect(text).not.toContain('hint');
+  expect(await page.locator('#app canvas').count()).toBe(1);
   expect(errors).toEqual([]);
 });
 
-test('a debug seed reproduces the puzzle; an ordinary visit gets a fresh seed', async ({ page }) => {
+test('a debug seed reproduces the things and their spots; an ordinary visit gets a fresh seed', async ({ page }) => {
   await open(page, '&seed=e2e-repro');
-  const first = await page.evaluate(() => window.__waldo!.puzzle().hero);
+  const first = await spots(page);
   await open(page, '&seed=e2e-repro');
-  expect(await page.evaluate(() => window.__waldo!.puzzle().hero)).toEqual(first);
+  expect(await spots(page)).toEqual(first);
   await open(page, '');
   const seedA = (await state(page)).seed;
-  const heroA = await page.evaluate(() => window.__waldo!.puzzle().hero);
+  const a = await spots(page);
   await open(page, '');
   const seedB = (await state(page)).seed;
-  const heroB = await page.evaluate(() => window.__waldo!.puzzle().hero);
+  const b = await spots(page);
   expect(seedA).not.toBe(seedB);
-  expect(heroA).not.toEqual(heroB);
+  expect(a).not.toEqual(b);
 });
 
 test('the player can pan but never zoom', async ({ page }) => {
   await open(page, '&seed=e2e-pan');
   const start = await view(page);
-  const box = (await page.locator('canvas').boundingBox())!;
+  const box = (await page.locator('#app canvas').boundingBox())!;
   const cx = box.x + box.width / 2;
   const cy = box.y + box.height / 2;
   await page.mouse.move(cx, cy);
@@ -122,8 +200,8 @@ test('the player can pan but never zoom', async ({ page }) => {
   expect(keyed.ppm).toBe(start.ppm);
 });
 
-test('clicking someone else is a wrong guess; clicking Waldo wins', async ({ page }) => {
-  await open(page, '&seed=e2e-win');
+test('anything else is a wrong click, Waldo included; finding all five lights them up and wins', async ({ page }) => {
+  const errors = await open(page, '&seed=e2e-win');
   /* an ordinary bystander in the opening view */
   const bystander = await page.evaluate(() => {
     const w = window.__waldo!;
@@ -140,7 +218,7 @@ test('clicking someone else is a wrong guess; clicking Waldo wins', async ({ pag
       const dz = p.z - s.z;
       const x = width / 2 + (dx * ca - dz * sa) * s.ppm;
       const y = height / 2 - (-dx * sa - dz * ca) * s.ppm * Math.sin(el) - 1.0 * s.ppm * Math.cos(el);
-      if (x > width * 0.3 && x < width * 0.7 && y > height * 0.3 && y < height * 0.7) return { x, y };
+      if (x > width * 0.3 && x < width * 0.7 && y > height * 0.3 && y < height * 0.6) return { x, y };
     }
     return null;
   });
@@ -157,23 +235,69 @@ test('clicking someone else is a wrong guess; clicking Waldo wins', async ({ pag
   expect(afterMiss.wrongClicks).toBeGreaterThan(0);
   expect(afterMiss.wrongClicks).toBeLessThanOrEqual(clicked);
 
-  /* pan to Waldo and click his chest */
+  /* Waldo is just another townsperson now: clicking him is a wrong click too */
   await page.evaluate(() => {
     const w = window.__waldo!;
     w.view({ x: w.town.hero.spot.x, z: w.town.hero.spot.z });
     w.game.recompose();
     w.town.cullNow(w.engine);
   });
-  await page.waitForTimeout(500);
-  expect(await page.evaluate(() => window.__waldo!.game.heroOnScreen())).toBe(true);
+  await page.waitForTimeout(400);
   const hero = await page.evaluate(() => window.__waldo!.heroScreen());
-  /* a click well away from him must not win */
-  await page.mouse.click(hero.x + 140, hero.y - 120);
-  await page.waitForTimeout(350);
-  expect((await state(page)).status).toBe('playing');
   await page.mouse.click(hero.x, hero.y);
-  await expect.poll(async () => (await state(page)).status, { timeout: 15_000 }).toBe('won');
-  await expect(page.locator('#ui')).toContainText(/found|congrat/i);
+  await expect.poll(async () => (await state(page)).wrongClicks, { timeout: 5_000 }).toBe(afterMiss.wrongClicks + 1);
+  expect((await state(page)).status).toBe('playing');
+  expect((await items(page)).some((i) => i.found)).toBe(false);
+
+  /* the first thing: its entry lights up with a tick and a glowing tick appears over it in town */
+  const list = await items(page);
+  const first = list[0]!;
+  const hit = await find(page, 0);
+  const chip = page.locator(`.wss-chip[data-id="${first.key}"]`);
+  await expect(chip).toHaveAttribute('data-found', 'true');
+  await expect(chip.locator('.wss-chip-tick')).toBeVisible();
+  await expect(chip).toHaveCSS('background-color', 'rgb(242, 210, 122)');
+  await expect(page.locator('.wss-chip[data-found="true"]')).toHaveCount(1);
+  await expect(page.locator('.wss-finds-count')).toHaveText('1 / 5');
+  const mark = page.locator(`.wss-item-mark[data-id="${first.key}"]`);
+  await expect(mark.locator('.wss-item-mark-tick')).toBeVisible();
+  const markBox = (await mark.locator('.wss-item-mark-tick').boundingBox())!;
+  expect(Math.abs(markBox.x + markBox.width / 2 - hit.x)).toBeLessThan(60);
+  expect(hit.y - (markBox.y + markBox.height)).toBeGreaterThan(-10);
+  expect(hit.y - (markBox.y + markBox.height)).toBeLessThan(120);
+  const wrongBefore = (await state(page)).wrongClicks;
+
+  /* clicking a found thing again changes nothing */
+  const again = await page.evaluate(() => window.__waldo!.itemHitPoint(0));
+  await page.mouse.click(again!.x, again!.y);
+  await page.waitForTimeout(500);
+  const afterAgain = await state(page);
+  expect(afterAgain.wrongClicks).toBe(wrongBefore);
+  expect(afterAgain.secondary.filter((t) => t.found)).toHaveLength(1);
+
+  /* the rest; the clock stops on the fifth */
+  for (let slot = 1; slot < 5; slot++) {
+    expect((await state(page)).status).toBe('playing');
+    await find(page, slot);
+  }
+  await expect.poll(async () => (await state(page)).status, { timeout: 5_000 }).toBe('won');
+  await expect(page.locator('.wss-chip[data-found="true"]')).toHaveCount(5);
+  await expect(page.locator('.wss-finds-count')).toHaveText('5 / 5');
+  const won = await state(page);
+  expect(won.wrongClicks).toBe(wrongBefore);
+  await page.waitForTimeout(700);
+  expect((await state(page)).elapsedMs).toBe(won.elapsedMs);
+
+  const card = page.locator('.wss-win-card');
+  await expect(card).toBeVisible();
+  await expect(card).toContainText('Congrats!');
+  await expect(card.locator('.wss-win-time')).toHaveText(/^You found all 5 things in \d+:\d\d\.\d$/);
+  await expect(card.locator('.wss-win-wrong')).toHaveText(`Wrong clicks: ${won.wrongClicks}`);
+  /* no leaderboard of any kind */
+  await expect(card.getByRole('link')).toHaveCount(0);
+  await expect(card.locator('input, form, .wss-board')).toHaveCount(0);
+  expect((await card.innerText()).toLowerCase()).not.toMatch(/share|save my time|leaderboard|username/);
+  expect(errors).toEqual([]);
 });
 
 test('pause freezes motion and reduced motion stops locomotion', async ({ page }) => {
@@ -210,121 +334,54 @@ test('pause freezes motion and reduced motion stops locomotion', async ({ page }
 
 test('resizing keeps the same puzzle and a new puzzle reuses the town', async ({ page }) => {
   await open(page, '&seed=e2e-resize');
-  const before = await page.evaluate(() => ({ hero: { ...window.__waldo!.town.hero.spot }, seed: window.__waldo!.game.getState().seed, people: window.__waldo!.town.build.people.count }));
+  const before = { spots: await spots(page), seed: (await state(page)).seed, people: await page.evaluate(() => window.__waldo!.town.build.people.count) };
   await page.setViewportSize({ width: 420, height: 860 });
   await page.waitForTimeout(600);
-  const portrait = await page.evaluate(() => ({ hero: { ...window.__waldo!.town.hero.spot }, state: window.__waldo!.game.getState(), ppm: window.__waldo!.engine.rig.state.ppm }));
-  expect(portrait.hero).toEqual(before.hero);
+  const portrait = await page.evaluate(() => ({ state: window.__waldo!.game.getState(), ppm: window.__waldo!.engine.rig.state.ppm }));
+  expect(await spots(page)).toEqual(before.spots);
   expect(portrait.state.seed).toBe(before.seed);
   expect(portrait.state.status).toBe('playing');
   expect(portrait.ppm).toBeGreaterThanOrEqual(26);
   expect(portrait.ppm).toBeLessThan(34);
+  /* the list still fits across a phone-sized screen */
+  const list = (await page.locator('.wss-finds').boundingBox())!;
+  expect(list.x).toBeGreaterThanOrEqual(0);
+  expect(list.x + list.width).toBeLessThanOrEqual(420);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.waitForTimeout(400);
   const memory = () => page.evaluate(() => ({ ...window.__waldo!.engine.renderer.info.memory }));
   const m0 = await memory();
-  const heroes: string[] = [];
+  const layouts: string[] = [];
   for (const seed of ['e2e-next-1', 'e2e-next-2', 'e2e-next-3']) {
     await page.evaluate((s) => window.__waldo!.game.newPuzzle(s), seed);
     await expect.poll(async () => (await state(page)).seed, { timeout: 15_000 }).toBe(seed);
     await expect.poll(async () => (await state(page)).status, { timeout: 15_000 }).toBe('playing');
-    const h = await page.evaluate(() => window.__waldo!.town.hero.spot);
-    heroes.push(`${h.x.toFixed(2)},${h.z.toFixed(2)}`);
-    expect(await page.evaluate(() => window.__waldo!.game.heroOnScreen())).toBe(false);
+    const now = await spots(page);
+    expect(now).toHaveLength(5);
+    layouts.push(JSON.stringify(now));
+    expect((await items(page)).some((i) => i.onScreen)).toBe(false);
+    await expect(page.locator('.wss-chip-text')).toHaveText(await page.evaluate(() => window.__waldo!.puzzle().items.map((i) => i.label)));
   }
-  expect(new Set(heroes).size).toBe(3);
+  expect(new Set(layouts).size).toBe(3);
   const m1 = await memory();
   expect(m1.geometries).toBeLessThanOrEqual(m0.geometries + 2);
   expect(m1.textures).toBeLessThanOrEqual(m0.textures + 1);
   expect(await page.evaluate(() => window.__waldo!.town.build.people.count)).toBe(before.people);
 });
 
-test('the top ten sits under the clock; after a win the card saves a time and shares on X', async ({ page }) => {
-  const errors = await open(page, '&seed=e2e-board');
-  /* during play: ten numbered places in the top right corner, below the clock */
-  const side = page.locator('.wss-side-board');
-  await expect(side).toBeVisible();
-  await expect(side.locator('.wss-board-row')).toHaveCount(10);
-  await expect(side.locator('.wss-board-rank')).toHaveText(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
-  const clockBox = (await page.getByRole('timer').boundingBox())!;
-  const sideBox = (await side.boundingBox())!;
-  const viewport = page.viewportSize()!;
-  expect(sideBox.y).toBeGreaterThanOrEqual(clockBox.y + clockBox.height);
-  expect(viewport.width - (sideBox.x + sideBox.width)).toBeLessThan(24);
-  expect(Math.abs(sideBox.x + sideBox.width - (clockBox.x + clockBox.width))).toBeLessThan(2);
-  /* it does not get in the way: a drag that starts on the board still pans the town */
-  const origin = await view(page);
-  const grabX = sideBox.x + sideBox.width / 2;
-  const grabY = sideBox.y + sideBox.height / 2;
-  await page.mouse.move(grabX, grabY);
-  await page.mouse.down();
-  await page.mouse.move(grabX - 160, grabY + 60, { steps: 10 });
-  await page.mouse.up();
-  await page.waitForTimeout(500);
-  const dragged = await view(page);
-  expect(Math.hypot(dragged.x - origin.x, dragged.z - origin.z)).toBeGreaterThan(2);
-  await page.evaluate(() => {
-    const w = window.__waldo!;
-    w.view({ x: w.town.hero.spot.x, z: w.town.hero.spot.z });
-    w.game.recompose();
-    w.town.cullNow(w.engine);
-  });
-  /* the server refuses times under two seconds as impossible, so play a little longer than that */
-  await expect.poll(async () => (await state(page)).elapsedMs, { timeout: 15_000 }).toBeGreaterThan(2_600);
-  const hero = await page.evaluate(() => window.__waldo!.heroScreen());
-  await page.mouse.click(hero.x, hero.y);
-  await expect.poll(async () => (await state(page)).status, { timeout: 15_000 }).toBe('won');
-
-  const card = page.locator('.wss-win-card');
-  await expect(card).toContainText('Congrats!');
-  await expect(card.locator('.wss-win-time')).toHaveText(/^You found Waldo in \d+:\d\d\.\d$/);
-
-  const share = card.getByRole('link', { name: 'Share on X' });
-  const href = new URL((await share.getAttribute('href'))!);
-  expect(`${href.origin}${href.pathname}`).toBe('https://x.com/intent/post');
-  expect(href.searchParams.get('text')).toMatch(/^I found Waldo in \d+:\d\d\.\d in Waldo Stripes Soft/);
-  /* played on this machine there is no address anyone else could open, so none is shared */
-  expect(href.searchParams.has('url')).toBe(false);
-  await expect(share).toHaveAttribute('target', '_blank');
-  await expect(share).toHaveAttribute('rel', /noopener/);
-
-  await expect(card).toContainText('Enter a username');
-  /* typing a name must not steer the camera (W, A, S and D pan the town elsewhere) */
-  const before = await view(page);
-  const name = `Wasd ${Date.now() % 100_000}`;
-  const input = card.getByLabel('Username');
-  await input.click();
-  await input.pressSequentially(`${name} <`);
-  await page.waitForTimeout(300);
-  const after = await view(page);
-  expect(Math.hypot(after.x - before.x, after.z - before.z)).toBe(0);
-
-  await card.getByRole('button', { name: 'Save my time' }).click();
-  await expect(card.locator('.wss-board-note')).toHaveText(/^Saved\. You are number \d+\.$/);
-  await expect(card.locator('.wss-board-form')).toBeHidden();
-  /* the saved time is highlighted in the corner board, which still has its ten places */
-  await expect(side.locator('.wss-board-own .wss-board-who')).toHaveText(name);
-  await expect(side.locator('.wss-board-own .wss-board-time')).toHaveText(/^\d+:\d\d\.\d$/);
-  await expect(side.locator('.wss-board-row')).toHaveCount(10);
-  await expect(card.locator('.wss-board-row')).toHaveCount(0);
-
-  /* the time really reached the server */
-  const board = await (await page.request.get('/api/leaderboard')).json();
-  expect(board.success).toBe(true);
-  expect(board.data.entries.some((e: { name: string }) => e.name === name)).toBe(true);
-  await page.screenshot({ path: 'test-results/win-card.png' });
-  expect(errors).toEqual([]);
-});
-
-test('a how-to-play card holds the clock and the town until Start; the leaderboard can be closed', async ({ page }) => {
+test('a how-to-play card holds the clock and the town until Start', async ({ page }) => {
   const errors = await open(page, '&seed=e2e-intro', false);
   const card = page.locator('.wss-howto-card');
   const startButton = page.getByRole('button', { name: 'Start' });
   await expect(card).toBeVisible();
-  await expect(card).toContainText('Find Waldo');
+  await expect(card).toContainText('Find 5 things');
   await expect(card.getByRole('listitem')).toHaveCount(3);
-  /* it explains the controls only: no description of him and no word on where he is */
-  expect((await card.innerText()).toLowerCase()).not.toMatch(/stripe|hat|glasses|hint|near|district/);
+  await expect(card).toContainText('listed along the bottom of the screen');
+  await expect(card).toContainText('Find all five to win');
+  /* it explains the rules only: no word on where anything is, and nothing about Waldo or a leaderboard */
+  const words = (await card.innerText()).toLowerCase();
+  expect(words).not.toMatch(/hint|near|district|waldo|leaderboard/);
+  for (const label of (await state(page)).secondary.map((t) => t.label)) expect(words).not.toContain(label);
   await expect(startButton).toBeFocused();
 
   /* while it is up the clock waits, the crowd keeps moving and the town cannot be moved */
@@ -333,9 +390,9 @@ test('a how-to-play card holds the clock and the town until Start; the leaderboa
   await page.keyboard.down('ArrowRight');
   await page.waitForTimeout(400);
   await page.keyboard.up('ArrowRight');
-  await page.mouse.move(300, 560);
+  await page.mouse.move(300, 460);
   await page.mouse.down();
-  await page.mouse.move(120, 470, { steps: 8 });
+  await page.mouse.move(120, 370, { steps: 8 });
   await page.mouse.up();
   await page.mouse.wheel(0, 300);
   await page.waitForTimeout(600);
@@ -345,33 +402,17 @@ test('a how-to-play card holds the clock and the town until Start; the leaderboa
   await expect(page.getByRole('timer')).toHaveText('00:00');
   expect(await page.evaluate(() => window.__waldo!.town.crowdUniforms.uMoveTime.value)).toBeGreaterThan(moveBefore);
 
-  /* Start: the card goes, the clock runs and dragging works */
+  /* Start: the card goes, the clock runs, the list is there and dragging works */
   await startButton.click();
   await expect(card).toBeHidden();
+  await expect(page.locator('.wss-finds')).toBeVisible();
   await expect.poll(async () => (await state(page)).elapsedMs, { timeout: 5_000 }).toBeGreaterThan(300);
-  await page.mouse.move(640, 500);
+  await page.mouse.move(640, 400);
   await page.mouse.down();
-  await page.mouse.move(440, 420, { steps: 10 });
+  await page.mouse.move(440, 320, { steps: 10 });
   await page.mouse.up();
   await page.waitForTimeout(500);
   const dragged = await view(page);
   expect(Math.hypot(dragged.x - held.x, dragged.z - held.z)).toBeGreaterThan(2);
-
-  /* the leaderboard closes to a small button, opens again, and the choice survives a reload */
-  const side = page.locator('.wss-side-board');
-  const reopen = page.getByRole('button', { name: 'Open the leaderboard' });
-  await expect(side).toBeVisible();
-  await expect(reopen).toBeHidden();
-  await page.getByRole('button', { name: 'Close the leaderboard' }).click();
-  await expect(side).toBeHidden();
-  await expect(reopen).toBeVisible();
-  await expect(reopen).toHaveAttribute('aria-expanded', 'false');
-  await open(page, '&seed=e2e-intro');
-  await expect(page.locator('.wss-side-board')).toBeHidden();
-  await page.getByRole('button', { name: 'Open the leaderboard' }).click();
-  await expect(page.locator('.wss-side-board')).toBeVisible();
-  await expect(page.locator('.wss-side-board .wss-board-row')).toHaveCount(10);
-  await open(page, '&seed=e2e-intro');
-  await expect(page.locator('.wss-side-board')).toBeVisible();
   expect(errors).toEqual([]);
 });

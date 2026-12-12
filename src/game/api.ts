@@ -8,23 +8,34 @@ export type QualitySetting = 'auto' | 'low' | 'medium' | 'high';
 /** 0 = no hint yet, 1 = district named, 2 = vicinity ring shown, 3 = explicit reveal. */
 export type HintLevel = 0 | 1 | 2 | 3;
 
+/** One of the five things to find (listed at the bottom of the screen). */
 export interface SecondaryTarget {
+  /** catalogue key of the item, e.g. "find.teddy" (also accepted by renderItemThumbnail) */
   readonly id: string;
-  /** short label, e.g. "the juggler" */
+  /** short name, e.g. "teddy bear" */
   readonly label: string;
   readonly found: boolean;
 }
 
 export interface ClickFeedback {
-  /** hit = the hero, secondary = an optional search object, decoy = a look-alike, miss = anything else */
+  /** secondary = one of the things to find (newly found), miss = anything else; hit / decoy are unused */
   readonly kind: 'hit' | 'secondary' | 'decoy' | 'miss';
   /** canvas-relative CSS pixels of the click */
   readonly x: number;
   readonly y: number;
   /** monotonically increasing id so the HUD can restart its animation */
   readonly serial: number;
-  /** optional short message, e.g. "Close! Same hat, wrong shirt." */
+  /** optional short message, e.g. "You found the teddy bear!" */
   readonly message: string | null;
+}
+
+/** Where a found item is on screen right now: the HUD draws a glowing tick there. */
+export interface ItemMark {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  /** size of the item on screen (CSS px), for scaling the marker */
+  readonly radius: number;
 }
 
 export interface GameState {
@@ -41,6 +52,8 @@ export interface GameState {
   readonly wrongClicks: number;
   readonly hintsUsed: number;
   readonly secondary: readonly SecondaryTarget[];
+  /** screen positions (CSS px) of the tick markers over found items, in list order */
+  readonly itemMarks: readonly ItemMark[];
   readonly lastClick: ClickFeedback | null;
   /** screen position (CSS px) of the hint ring / found marker when one should be drawn, else null */
   readonly marker: { readonly x: number; readonly y: number; readonly radius: number; readonly kind: 'vicinity' | 'reveal' | 'found' } | null;
@@ -65,10 +78,12 @@ export interface GameApi {
   resetView(): void;
   zoomBy(factor: number): void;
   rotateBy(radians: number): void;
-  /** Same town layout, same hero position, cleared progress. */
+  /** Same town layout, same item positions, cleared progress. */
   restart(): void;
-  /** New hero position from a seed string (random when omitted). */
+  /** New items and positions from a seed string (random when omitted). */
   newPuzzle(seed?: string): void;
   /** Draw the code-built 3D reference portrait of the hero into a canvas owned by the HUD. */
   renderPortrait(canvas: HTMLCanvasElement): void;
+  /** Draw the code-built 3D picture of one of the things to find (by SecondaryTarget id) into a canvas. */
+  renderItemThumbnail(id: string, canvas: HTMLCanvasElement): void;
 }

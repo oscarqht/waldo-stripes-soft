@@ -1,4 +1,4 @@
-/* Keep the town unobstructed: only a clock and the successful-find message. */
+/* Keep the town unobstructed: a clock, the list of things to find, and the successful-find message. */
 .wss-hud {
   --wss-gap: clamp(12px, 1vw, 16px);
   position: absolute;
@@ -193,3 +193,136 @@
 .wss-board-rank { opacity: 0.6; }
 .wss-board-who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wss-board-own { background: #F2D27A; font-weight: 700; }
+.wss-win-wrong { font-weight: 500; font-variant-numeric: tabular-nums; }
+.wss-win-again { font-weight: 500; font-size: 13px; opacity: 0.7; }
+
+/* the things to find, along the bottom; it takes clicks so a tap on it is never a wrong guess */
+.wss-finds {
+  position: absolute;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + var(--wss-gap));
+  transform: translateX(-50%);
+  width: min(720px, calc(100% - 2 * var(--wss-gap)));
+  padding: 8px 10px 10px;
+  border-radius: 20px;
+  background: #F7F3EEF2;
+  box-shadow: 0 4px 18px #5B403826;
+  pointer-events: auto;
+}
+.wss-finds-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 0 6px 6px;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.wss-finds-count { font-variant-numeric: tabular-nums; opacity: 0.75; }
+.wss-chips {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.wss-chip {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 6px 4px 6px;
+  border-radius: 14px;
+  background: #FFFFFF;
+  border: 2px solid #D9B8A866;
+  transition: background-color 240ms ease, border-color 240ms ease, box-shadow 240ms ease;
+}
+.wss-chip-pic { position: relative; display: block; width: 56px; height: 56px; }
+.wss-chip-thumb { display: block; width: 56px; height: 56px; }
+.wss-chip-text {
+  max-width: 100%;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.wss-chip-tick {
+  position: absolute;
+  right: -6px;
+  top: -6px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: #9BCB9E;
+  color: #FFFFFF;
+  box-shadow: 0 1px 4px #5B403840;
+  opacity: 0;
+  transform: scale(0.4);
+  transition: opacity 200ms ease, transform 260ms cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+.wss-chip-tick .wss-icon { width: 18px; height: 18px; }
+.wss-icon { fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.wss-chip[data-found='true'] {
+  background: #F2D27A;
+  border-color: #E0B94F;
+  box-shadow: 0 0 0 3px #F2D27A66, 0 0 18px #F2D27ACC;
+}
+.wss-chip[data-found='true'] .wss-chip-tick { opacity: 1; transform: scale(1); }
+.wss-chip-pop { animation: wss-chip-pop 420ms ease-out; }
+@keyframes wss-chip-pop {
+  0% { transform: scale(1); }
+  40% { transform: scale(1.08); }
+  100% { transform: scale(1); }
+}
+@media (max-width: 560px) {
+  .wss-finds { padding: 6px 6px 8px; }
+  .wss-chips { gap: 4px; }
+  .wss-chip-pic, .wss-chip-thumb { width: 40px; height: 40px; }
+  .wss-chip-text { font-size: 11px; }
+}
+
+/* a glowing ring and a tick over each found item in the town */
+.wss-item-marks { position: absolute; inset: 0; overflow: hidden; }
+.wss-item-mark { position: absolute; left: 0; top: 0; width: 0; height: 0; }
+.wss-item-mark-ring {
+  position: absolute;
+  left: calc(-1 * var(--wss-r, 16px));
+  top: calc(-0.2 * var(--wss-r, 16px));
+  width: calc(2 * var(--wss-r, 16px));
+  height: calc(2 * var(--wss-r, 16px));
+  border-radius: 999px;
+  border: 3px solid #F2D27A;
+  box-shadow: 0 0 14px 4px #F2D27AAA, inset 0 0 10px #F2D27A88;
+  animation: wss-mark-pulse 1.6s ease-in-out infinite;
+}
+.wss-item-mark-tick {
+  position: absolute;
+  left: -15px;
+  top: -34px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  background: #9BCB9E;
+  color: #FFFFFF;
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 2px 8px #5B403855, 0 0 12px #F2D27A;
+  animation: wss-mark-in 360ms cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+.wss-item-mark-tick .wss-icon { width: 20px; height: 20px; }
+@keyframes wss-mark-pulse {
+  0%, 100% { opacity: 0.75; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.08); }
+}
+@keyframes wss-mark-in {
+  from { transform: scale(0.3); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+.wss-hud[data-reduced-motion='true'] .wss-item-mark-ring,
+.wss-hud[data-reduced-motion='true'] .wss-item-mark-tick,
+.wss-hud[data-reduced-motion='true'] .wss-chip-pop { animation: none; }

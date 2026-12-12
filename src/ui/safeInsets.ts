@@ -66,6 +66,7 @@ export function onHudSafeInsetsChange(listener: (insets: HudSafeInsets) => void)
 
 const TARGETS: readonly (readonly [string, MeasuredBlock['anchor']])[] = [
   ['.wss-timer', 'top'],
+  ['.wss-finds', 'bottom'],
 ];
 
 function measure(hud: HTMLElement): HudSafeInsets {

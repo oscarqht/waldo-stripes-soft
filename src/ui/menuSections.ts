@@ -13,7 +13,7 @@ const QUALITIES: readonly { readonly value: QualitySetting; readonly label: stri
   { value: 'high', label: 'High' },
 ];
 
-const LEGEND = 'Drag or use the arrow keys to look around · Click or tap the person you think is Waldo · P pause · M menu';
+const LEGEND = 'Drag or use the arrow keys to look around · Click or tap each of the five things when you spot it · P pause · M menu';
 
 function section(title: string, children: readonly Node[]): HTMLElement {
   const id = `wss-menu-${title.toLowerCase().replace(/[^a-z]+/g, '-')}`;

@@ -8,17 +8,17 @@ import { el, setHidden } from './dom';
 import { enteredStatus } from './diff';
 import type { HudContext, HudPart } from './types';
 
-/* how to play only: nothing here says what Waldo looks like or where he is (no hints) */
+/* how to play only: nothing here says where the things are (no hints) */
 const STEPS: readonly string[] = [
-  'Waldo is hiding somewhere in the crowd.',
+  'Five small things are hidden around the festival town. They are listed along the bottom of the screen.',
   'Drag to look around the town. You can also scroll or use the arrow keys.',
-  'Click him when you spot him. The fastest times go on the leaderboard.',
+  'Click each one when you spot it. Find all five to win.',
 ];
 
 export function createHowToPlay(ctx: HudContext): HudPart {
   const start = el('button', { className: 'wss-btn wss-btn-primary wss-howto-start', text: 'Start', attrs: { type: 'button' } });
   const card = el('div', { className: 'wss-howto-card', attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'wss-howto-title' } }, [
-    el('h2', { className: 'wss-howto-title', text: 'Find Waldo', attrs: { id: 'wss-howto-title' } }),
+    el('h2', { className: 'wss-howto-title', text: 'Find 5 things', attrs: { id: 'wss-howto-title' } }),
     el('ol', { className: 'wss-howto-steps' }, STEPS.map((text) => el('li', { text }))),
     el('p', { className: 'wss-howto-clock', text: 'The clock starts when you press Start.' }),
     start,
@@ -34,7 +34,7 @@ export function createHowToPlay(ctx: HudContext): HudPart {
   start.addEventListener('click', () => {
     setHidden(root, true);
     ctx.api.setWaiting(false);
-    ctx.announce('The clock is running. Find Waldo.');
+    ctx.announce('The clock is running. Find the five things listed at the bottom of the screen.');
   });
 
   return {
