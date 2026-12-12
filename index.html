@@ -12,11 +12,14 @@
       #app { position: fixed; inset: 0; }
       #ui { position: fixed; inset: 0; pointer-events: none; }
       canvas { display: block; touch-action: none; cursor: grab; }
+      /* the town stays hidden while it is prepared (the camera visits views all over town), then fades in at its opening view */
+      #app canvas { transition: opacity 220ms ease-out; }
+      #app[data-ready="false"] canvas { opacity: 0; transition: none; }
       canvas:active { cursor: grabbing; }
     </style>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app" data-ready="false"></div>
     <div id="ui"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
