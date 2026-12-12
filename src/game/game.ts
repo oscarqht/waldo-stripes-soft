@@ -3,7 +3,8 @@
  * town looking for five small things listed at the bottom of the screen. A puzzle is five catalogue
  * items, each placed at a spot whose visibility is verified against the actual render, in five
  * different districts and none of them on the opening screen, plus a densely populated opening
- * view. There are no hints. GPU picking decides clicks. The town is reused between puzzles.
+ * view. A hint finds the unfound item closest to the middle of the view and brings it into view.
+ * GPU picking decides clicks. The town is reused between puzzles.
  */
 import * as THREE from 'three';
 import { type Rng, createRng, hashString } from '../core/rng';
@@ -11,7 +12,7 @@ import { Cat, Pattern } from '../crowd/skeleton';
 import type { PersonRecord } from '../crowd/stores';
 import { FIND_ITEMS } from '../props/finds/index';
 import type { Engine, QualityName } from '../render/engine';
-import { ITEM_SLOTS, type ItemPlacement, itemPickId, itemSlotOfId } from '../world/findItems';
+import { ITEM_SLOTS, type ItemPlacement, closestUnfound, itemPickId, itemSlotOfId } from '../world/findItems';
 import { blockContains } from '../world/kit';
 import { type DistrictId, WORLD, isLand, pointInPolygon } from '../world/layout';
 import type { Town } from '../world/town';
@@ -746,15 +747,23 @@ export class Game implements GameApi {
     if (placement) {
       /* finding something twice changes nothing (and is not a wrong click either) */
       if (town.items.isFound(slot)) return;
-      town.items.setFound(slot, true);
-      const secondary = this.state.secondary.map((t) => (t.id === placement.key ? { ...t, found: true } : t));
-      const won = secondary.length > 0 && secondary.every((t) => t.found);
-      this.set({ secondary, lastClick: feedback('secondary', `You found the ${placement.label}!`), ...(won ? { status: 'won' as const } : {}) });
-      this.updateMarker();
+      this.markFound(slot, { lastClick: feedback('secondary', `You found the ${placement.label}!`) });
       return;
     }
     /* anyone or anything else is a wrong click, Waldo included */
     this.set({ wrongClicks: this.state.wrongClicks + 1, lastClick: feedback('miss', null) });
+  }
+
+  /** Tick off the item in `slot` (list entry, glow and marker); the fifth one wins. */
+  private markFound(slot: number, patch: Partial<GameState>): void {
+    const town = this.town;
+    const placement = town?.items.placement(slot);
+    if (!town || !placement) return;
+    town.items.setFound(slot, true);
+    const secondary = this.state.secondary.map((t) => (t.id === placement.key ? { ...t, found: true } : t));
+    const won = secondary.length > 0 && secondary.every((t) => t.found);
+    this.set({ ...patch, secondary, ...(won ? { status: 'won' as const } : {}) });
+    this.updateMarker();
   }
 
   /* ---------------------------------------------------------------- GameApi */
@@ -793,9 +802,27 @@ export class Game implements GameApi {
     this.set({ quality: q });
   }
 
-  /** There are no hints in this game (direct user instruction); kept as a no-op for the HUD contract. */
+  /**
+   * Hint: tick off the unfound item closest to the middle of the current view (exactly as if it had
+   * been clicked, but never a wrong click) and glide the view onto it, zooming in to at least the
+   * normal scale so it can be seen. Does nothing before Start, after the win or when all are found.
+   */
   requestHint(): void {
-    /* intentionally empty */
+    const town = this.town;
+    if (!town || this.waiting || this.state.status !== 'playing') return;
+    const rig = this.engine.rig;
+    const points: Array<{ x: number; z: number; found: boolean }> = [];
+    for (let i = 0; i < town.items.count; i++) {
+      const p = town.items.placement(i);
+      points.push(p ? { x: p.x, z: p.z, found: town.items.isFound(i) } : { x: 0, z: 0, found: true });
+    }
+    const slot = closestUnfound(points, rig.state.x, rig.state.z);
+    const placement = slot >= 0 ? town.items.placement(slot) : null;
+    if (!placement) return;
+    const { width, height } = rig.size;
+    const base = this.zoomBase > 0 ? this.zoomBase : basePpm(width, height);
+    rig.setView({ x: placement.x, z: placement.z, ppm: Math.max(rig.goalPpm, base) }, this.state.reducedMotion);
+    this.markFound(slot, { hintsUsed: this.state.hintsUsed + 1 });
   }
 
   /* orbit is not part of the product (rotateBy stays a harmless no-op); zoom is limited by the rig */

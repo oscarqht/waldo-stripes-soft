@@ -64,7 +64,13 @@ export function createMockApi(): MockApi {
     setWaiting: () => undefined,
     setReducedMotion: (reducedMotion) => emit({ reducedMotion }),
     setQuality: (quality: QualitySetting) => emit({ quality }),
-    requestHint: () => undefined,
+    requestHint() {
+      if (state.status !== 'playing') return;
+      const idx = state.secondary.findIndex((t) => !t.found);
+      if (idx < 0) return;
+      const secondary = state.secondary.map((t, i) => (i === idx ? { ...t, found: true } : t));
+      emit({ secondary, hintsUsed: state.hintsUsed + 1, ...(secondary.every((t) => t.found) ? { status: 'won' as const } : {}) });
+    },
     resetView: () => undefined,
     zoomBy: () => undefined,
     rotateBy: () => undefined,

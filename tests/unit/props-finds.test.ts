@@ -3,7 +3,7 @@ import { type Geo, bounds, triangleCount } from '../../src/core/geo';
 import { FIND_ITEMS, PROPS } from '../../src/props/finds/index';
 import { registerAllProps } from '../../src/props/index';
 import { hasProp, propKeyCollisions } from '../../src/props/registry';
-import { ITEM_ID_BASE, ITEM_SLOTS, itemPickId, itemSlotOfId } from '../../src/world/findItems';
+import { ITEM_ID_BASE, ITEM_SLOTS, closestUnfound, itemPickId, itemSlotOfId } from '../../src/world/findItems';
 
 function finite(g: Geo): boolean {
   return [...g.pos, ...g.nor, ...g.col].every(Number.isFinite);
@@ -58,5 +58,27 @@ describe('item pick ids', () => {
     expect(itemSlotOfId(1)).toBe(-1);
     expect(itemSlotOfId(16384)).toBe(-1);
     expect(itemSlotOfId(ITEM_ID_BASE + ITEM_SLOTS)).toBe(-1);
+  });
+});
+
+describe('hint target', () => {
+  const pts = [
+    { x: 10, z: 0, found: false },
+    { x: -3, z: 4, found: false },
+    { x: 0, z: -2, found: true },
+    { x: 30, z: 30, found: false },
+  ];
+  it('is the closest thing not found yet, measured on the ground', () => {
+    expect(closestUnfound(pts, 0, 0)).toBe(1);
+    expect(closestUnfound(pts, 9, 1)).toBe(0);
+    expect(closestUnfound(pts, 100, 100)).toBe(3);
+  });
+  it('skips found things even when they are closer', () => {
+    expect(closestUnfound(pts, 0, -2)).toBe(1);
+  });
+  it('keeps the earlier one on a tie and is -1 when everything is found', () => {
+    expect(closestUnfound([{ x: 1, z: 0, found: false }, { x: -1, z: 0, found: false }], 0, 0)).toBe(0);
+    expect(closestUnfound(pts.map((q) => ({ ...q, found: true })), 0, 0)).toBe(-1);
+    expect(closestUnfound([], 0, 0)).toBe(-1);
   });
 });

@@ -10,7 +10,8 @@ assets and no downloaded models. Every mesh, pattern and animation is generated 
 You look down on the town at a fixed scale and pan around to find five small things, such as a teddy
 bear, a red balloon, a lost boot, a watering can or a kite. They are listed along the bottom of the
 screen with their names and little 3D pictures. Every visit picks five of thirteen code-built things
-and hides them in five different districts, never on the opening screen. There are no hints.
+and hides them in five different districts, never on the opening screen. If you get stuck, the Hint
+button finds one for you.
 
 ## Run it
 
@@ -44,7 +45,12 @@ analytics or advertising.
 - **Find:** click or tap one of the listed things when you spot it. Its entry in the list lights up
   with a tick, and the thing itself glows in the town with a tick over it. Clicking anything else,
   Waldo included, counts as a wrong click; clicking something you already found does nothing.
-- **Win:** when all five are found the clock stops and a card shows your time and wrong clicks.
+- **Hint:** the Hint button next to the counter ticks off the not-yet-found thing closest to the
+  middle of your view, exactly as if you had clicked it, and glides the view onto it (zooming back in
+  to at least the normal scale). It never counts as a wrong click, but the win card shows how many
+  hints you used. It is greyed out once everything is found.
+- **Win:** when all five are found the clock stops and a card shows your time and wrong clicks (and
+  hints used, if any).
 - **New scene:** refresh the page. Every visit gets a fresh random seed, a varied arrangement and
   five new things in new places.
 

@@ -193,7 +193,7 @@
 .wss-board-rank { opacity: 0.6; }
 .wss-board-who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wss-board-own { background: #F2D27A; font-weight: 700; }
-.wss-win-wrong { font-weight: 500; font-variant-numeric: tabular-nums; }
+.wss-win-wrong, .wss-win-hints { font-weight: 500; font-variant-numeric: tabular-nums; }
 .wss-win-again { font-weight: 500; font-size: 13px; opacity: 0.7; }
 
 /* the things to find, along the bottom; it takes clicks so a tap on it is never a wrong guess */
@@ -212,13 +212,29 @@
 .wss-finds-head {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
   padding: 0 6px 6px;
   font-size: 12px;
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
 .wss-finds-count { font-variant-numeric: tabular-nums; opacity: 0.75; }
+.wss-finds-tools { display: inline-flex; align-items: center; gap: 10px; }
+/* compact pill in the list header; still a comfortable touch target */
+.wss-hint-btn {
+  gap: 5px;
+  min-height: 32px;
+  padding: 4px 12px 4px 9px;
+  background: #F2D27A;
+  box-shadow: 0 1px 0 #E0B94F;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.wss-hint-btn .wss-icon { width: 18px; height: 18px; stroke-width: 2.2; }
+.wss-hint-btn:not(:disabled):hover { background: #F5DC93; }
+.wss-hint-btn[hidden] { display: none; }
 .wss-chips {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));

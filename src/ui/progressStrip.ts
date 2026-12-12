@@ -1,10 +1,11 @@
 /**
  * The list along the bottom of the screen: the five things to find, each with its name and a small
- * code-built 3D picture. A found entry lights up with a tick.
+ * code-built 3D picture. A found entry lights up with a tick. The Hint button in the header ticks
+ * off the closest one and brings it into view.
  */
 import type { GameState, SecondaryTarget } from '../game/api';
 import { changed, secondaryStructureEqual } from './diff';
-import { el, setAttr, setText } from './dom';
+import { el, setAttr, setHidden, setText } from './dom';
 import { icon } from './icons';
 import type { HudContext, HudPart } from './types';
 
@@ -28,14 +29,22 @@ function buildChip(t: SecondaryTarget): { chip: HTMLElement; canvas: HTMLCanvasE
 
 export function createProgressStrip(ctx: HudContext): HudPart {
   const count = el('span', { className: 'wss-finds-count', text: '0 / 0' });
-  const head = el('p', { className: 'wss-finds-head' }, [el('span', { text: 'Find these things' }), count]);
+  const hint = el('button', {
+    className: 'wss-btn wss-hint-btn',
+    attrs: { type: 'button', 'aria-label': 'Hint: find the closest thing for me' },
+  }, [icon('bulb'), el('span', { text: 'Hint' })]);
+  hint.addEventListener('click', () => ctx.api.requestHint());
+  const head = el('div', { className: 'wss-finds-head' }, [
+    el('span', { text: 'Find these things' }),
+    el('span', { className: 'wss-finds-tools' }, [count, hint]),
+  ]);
   const chips = el('ul', { className: 'wss-chips', attrs: { 'aria-label': 'Things to find' } });
   const root = el('section', { className: 'wss-finds', attrs: { 'aria-label': 'Things to find' } }, [head, chips]);
   root.hidden = true;
   let chipNodes: HTMLElement[] = [];
   let lastList: readonly SecondaryTarget[] = [];
 
-  function syncChips(list: readonly SecondaryTarget[]): void {
+  function syncChips(list: readonly SecondaryTarget[], byHint: boolean): void {
     const rebuilt = !secondaryStructureEqual(lastList, list) || chipNodes.length !== list.length;
     if (rebuilt) {
       const built = list.map(buildChip);
@@ -57,7 +66,7 @@ export function createProgressStrip(ctx: HudContext): HudPart {
       if (t.found && !rebuilt) {
         chip.classList.add('wss-chip-pop');
         const n = list.filter((x) => x.found).length;
-        ctx.announce(`You found the ${t.label}. ${n} of ${list.length}.`);
+        ctx.announce(byHint ? `Hint: here is the ${t.label}. ${n} of ${list.length}.` : `You found the ${t.label}. ${n} of ${list.length}.`);
       }
     });
     setText(count, `${list.filter((t) => t.found).length} / ${list.length}`);
@@ -68,8 +77,12 @@ export function createProgressStrip(ctx: HudContext): HudPart {
   return {
     el: root,
     update(prev: GameState | null, next: GameState): void {
-      if (changed(prev, next, 'secondary')) syncChips(next.secondary);
+      if (changed(prev, next, 'secondary')) syncChips(next.secondary, prev !== null && next.hintsUsed > prev.hintsUsed);
       if (changed(prev, next, 'status')) root.dataset['won'] = String(next.status === 'won');
+      /* a hint is only on offer while there is something left to find */
+      const open = next.status === 'playing' && next.secondary.some((t) => !t.found);
+      if (hint.disabled === open) hint.disabled = !open;
+      setHidden(hint, next.secondary.length === 0);
     },
   };
 }

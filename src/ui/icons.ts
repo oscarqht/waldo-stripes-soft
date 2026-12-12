@@ -8,7 +8,8 @@ export type IconName =
   | 'more'
   | 'close'
   | 'check'
-  | 'dice';
+  | 'dice'
+  | 'bulb';
 
 interface Shape {
   readonly tag: 'path' | 'circle' | 'rect';
@@ -29,6 +30,7 @@ const SHAPES: Readonly<Record<IconName, readonly Shape[]>> = {
   more: [c(6, 12, 1.7, true), c(12, 12, 1.7, true), c(18, 12, 1.7, true)],
   close: [p('M7 7l10 10M17 7L7 17')],
   check: [p('M6 12.5l4 4 8-9')],
+  bulb: [p('M9 17.5h6M10 20.5h4'), p('M12 3.5a5.5 5.5 0 0 0-3.2 10c.7.5 1.2 1.3 1.2 2.1v.4h4v-.4c0-.8.5-1.6 1.2-2.1A5.5 5.5 0 0 0 12 3.5z')],
   dice: [
     { tag: 'rect', attrs: { x: '4.5', y: '4.5', width: '15', height: '15', rx: '4' } },
     c(9, 9, 1.4, true),

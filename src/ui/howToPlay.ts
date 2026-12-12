@@ -8,11 +8,11 @@ import { el, setHidden } from './dom';
 import { enteredStatus } from './diff';
 import type { HudContext, HudPart } from './types';
 
-/* how to play only: nothing here says where the things are (no hints) */
+/* how to play only: nothing here says where the things are */
 const STEPS: readonly string[] = [
   'Five small things are hidden around the festival town. They are listed along the bottom of the screen.',
   'Drag, scroll or use the arrow keys to look around. Zoom with the mouse wheel or a pinch.',
-  'Click each one when you spot it. Find all five to win.',
+  'Click each one when you spot it. Find all five to win. Stuck? Press Hint and the closest one is found for you.',
 ];
 
 export function createHowToPlay(ctx: HudContext): HudPart {

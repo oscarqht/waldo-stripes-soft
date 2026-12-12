@@ -26,6 +26,24 @@ export function itemSlotOfId(id: number): number {
   return slot >= 0 && slot < ITEM_SLOTS ? slot : -1;
 }
 
+/**
+ * The hint target: index of the not-yet-found point nearest (on the ground) to x, z, or -1 when
+ * everything is found. Ties keep the earlier index, so the choice never flickers.
+ */
+export function closestUnfound(points: readonly { readonly x: number; readonly z: number; readonly found: boolean }[], x: number, z: number): number {
+  let best = -1;
+  let bestD = Infinity;
+  points.forEach((p, i) => {
+    if (p.found) return;
+    const d = (p.x - x) ** 2 + (p.z - z) ** 2;
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  });
+  return best;
+}
+
 export interface ItemPlacement {
   readonly key: string;
   readonly label: string;
